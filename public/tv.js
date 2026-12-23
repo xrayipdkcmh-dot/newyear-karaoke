@@ -1,0 +1,349 @@
+/* จอหลัก: เล่นเพลง YouTube, แสดงคำร้องซิงค์, ตัดเสียงร้อง, คิว, QR */
+const socket = io();
+const $ = id => document.getElementById(id);
+let S = null;              // สถานะล่าสุดจากเซิร์ฟเวอร์
+let player = null, playerReady = false;
+let loadedId = null;       // id ของรายการในคิวที่โหลดอยู่
+let lastPlaying = null;
+let started = false;
+
+/* ---------- ข้อมูล QR ---------- */
+fetch('/api/info').then(r => r.json()).then(info => {
+  $('qrBig').src = $('qrSmall').src = info.qr;
+  $('urlBig').textContent = $('urlSmall').textContent = info.url;
+});
+
+/* ---------- YouTube player ---------- */
+const tag = document.createElement('script');
+tag.src = 'https://www.youtube.com/iframe_api';
+document.head.appendChild(tag);
+window.onYouTubeIframeAPIReady = () => {
+  player = new YT.Player('player', {
+    width: '100%', height: '100%',
+    playerVars: { autoplay: 1, controls: 0, rel: 0, modestbranding: 1, iv_load_policy: 3, fs: 0, playsinline: 1, disablekb: 1 },
+    events: {
+      onReady: () => { playerReady = true; if (started && S) applyState(); },
+      onStateChange: e => {
+        if (e.data === YT.PlayerState.ENDED && S && S.current) socket.emit('ended', S.current.id);
+        if (e.data === YT.PlayerState.PLAYING) applyVolume();
+      },
+      onError: e => {
+        const msg = (e.data === 101 || e.data === 150) ? 'เพลงนี้เจ้าของไม่อนุญาตให้เล่นนอก YouTube' : 'เล่นเพลงนี้ไม่ได้';
+        toast(`⚠️ ${msg} ข้ามไปเพลงถัดไป`);
+        const id = S && S.current && S.current.id;
+        setTimeout(() => id && socket.emit('ended', id), 2500);
+      },
+    },
+  });
+};
+
+/* ---------- ตัดเสียงร้อง (center-channel cancel ด้วย Web Audio) ---------- */
+const vcAudio = $('vcAudio');
+let actx = null, vcGain = null, sideMeter = null, midMeter = null;
+let vcReadyFor = null, vcPreparing = null, vcFailedFor = null;
+function buildAudioGraph() {
+  if (actx) return;
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = actx.createMediaElementSource(vcAudio);
+  const split = actx.createChannelSplitter(2);
+  const invR = actx.createGain(); invR.gain.value = -1;
+  const side = actx.createGain(); side.gain.value = 1;          // L - R = ตัดเสียงที่อยู่ตรงกลาง (เสียงร้อง)
+  const bass = actx.createBiquadFilter(); bass.type = 'lowpass'; bass.frequency.value = 160; // คืนเสียงเบส/กลองกระเดื่อง
+  const bassGain = actx.createGain(); bassGain.gain.value = 0.9;
+  const sideHp = actx.createBiquadFilter(); sideHp.type = 'highpass'; sideHp.frequency.value = 160;
+  const merge = actx.createGain();
+  vcGain = actx.createGain();
+  src.connect(split);
+  split.connect(side, 0);
+  split.connect(invR, 1); invR.connect(side);
+  side.connect(sideHp); sideHp.connect(merge);
+  src.connect(bass); bass.connect(bassGain); bassGain.connect(merge);
+  const limiter = actx.createDynamicsCompressor();              // กันเสียงแตกเมื่อเร่งดนตรีเกิน 100%
+  limiter.threshold.value = -3; limiter.knee.value = 0; limiter.ratio.value = 20; limiter.attack.value = 0.003; limiter.release.value = 0.1;
+  merge.connect(vcGain); vcGain.connect(limiter); limiter.connect(actx.destination);
+  sideMeter = actx.createAnalyser(); side.connect(sideMeter);
+  midMeter = actx.createAnalyser(); src.connect(midMeter);
+}
+/* เพลงที่อัดเป็นโมโน (ซ้าย-ขวาเหมือนกัน) ตัดกลางแล้วดนตรีจะหายหมด จึงกลับไปใช้เสียงต้นฉบับ */
+let monoTicks = 0;
+const loudness = m => { const b = new Float32Array(m.fftSize); m.getFloatTimeDomainData(b); return Math.sqrt(b.reduce((s, x) => s + x * x, 0) / b.length); };
+function checkMono() {
+  const mid = loudness(midMeter);
+  if (mid < 0.01) return;                                       // ช่วงเงียบ ยังตัดสินไม่ได้
+  monoTicks = loudness(sideMeter) < mid * 0.02 ? monoTicks + 1 : -Infinity;
+  if (monoTicks >= 40) vcGiveUp('เพลงนี้เป็นเสียงโมโน ตัดเสียงร้องไม่ได้ ใช้เสียงต้นฉบับแทน');
+}
+function vcGiveUp(msg) {
+  vcFailedFor = S.current && S.current.videoId; vcReadyFor = null;
+  toast('⚠️ ' + msg); renderBadges(); applyVolume();
+}
+vcAudio.addEventListener('error', () => { if (vcActive()) vcGiveUp('เล่นเสียงตัดร้องไม่ได้ ใช้เสียงต้นฉบับแทน'); });
+function vcActive() { return !!(S && S.vocalCut && S.current && vcReadyFor === S.current.videoId); }
+async function prepareVocalCut() {
+  if (!S || !S.vocalCut || !S.current) return;
+  const vid = S.current.videoId;
+  if (vcReadyFor === vid || vcPreparing === vid || vcFailedFor === vid) return;
+  vcPreparing = vid; renderBadges();
+  try {
+    const r = await fetch(`/api/audio/${vid}/prepare`).then(r => r.json());
+    if (!r.ok) throw new Error(r.error || 'error');
+    if (!S.current || S.current.videoId !== vid) return;
+    vcAudio.src = r.url; vcReadyFor = vid; monoTicks = 0;
+    if (actx && actx.state === 'suspended') actx.resume();
+  } catch (e) {
+    if (!S.current || S.current.videoId !== vid) return;
+    vcFailedFor = vid;
+    toast('⚠️ เตรียมเสียงตัดร้องไม่สำเร็จ ใช้เสียงต้นฉบับแทน');
+    console.warn(e);
+  } finally { if (vcPreparing === vid) vcPreparing = null; renderBadges(); applyVolume(); }
+}
+function applyVolume() {
+  if (!playerReady) return;
+  const vol = S ? S.volume : 80;
+  if (vcActive()) {
+    player.mute();
+    if (vcGain) vcGain.gain.setTargetAtTime(vol / 100 * S.musicLevel / 100, actx.currentTime, 0.03);
+  } else {
+    if (!vcAudio.paused) vcAudio.pause();
+    player.unMute(); player.setVolume(vol);
+  }
+}
+setInterval(() => {   // ซิงค์เสียงตัดร้องให้ตรงกับวิดีโอ
+  if (!playerReady || !vcActive()) return;
+  const st = player.getPlayerState();
+  const t = player.getCurrentTime();
+  if (st === YT.PlayerState.PLAYING) {
+    if (vcAudio.seeking) return;
+    if (Math.abs(vcAudio.currentTime - t) > 0.25) vcAudio.currentTime = t;
+    if (vcAudio.paused) vcAudio.play().catch(() => {});
+    else checkMono();
+  } else if (!vcAudio.paused) vcAudio.pause();
+}, 200);
+
+/* ---------- เนื้อร้อง ---------- */
+let lyrics = { lines: [], synced: false, found: false };
+let lyricsKey = null;
+async function loadLyrics() {
+  const c = S.current;
+  const key = c ? `${c.id}|${S.lyricsQuery || ''}` : null;
+  if (key === lyricsKey) return;
+  lyricsKey = key;
+  lyrics = { lines: [], synced: false, found: false };
+  $('lyCur').textContent = ''; $('lyHl').textContent = ''; $('lyNext').textContent = '';
+  if (!c) { $('lyInfo').classList.add('hidden'); return; }
+  $('lyInfo').textContent = '🔎 กำลังหาเนื้อร้อง...'; $('lyInfo').classList.remove('hidden');
+  const qs = new URLSearchParams({ title: c.title, author: c.author || '', seconds: c.seconds || 0 });
+  if (S.lyricsQuery) qs.set('q', S.lyricsQuery);
+  try {
+    const r = await fetch('/api/lyrics?' + qs).then(r => r.json());
+    if (lyricsKey !== key) return;
+    lyrics = r;
+    $('lyInfo').textContent = r.found
+      ? (r.synced ? `🎵 คำร้อง: ${r.trackName} - ${r.artistName}` : `📝 พบเนื้อร้องแต่ไม่มีเวลาซิงค์: ${r.trackName}`)
+      : '🙈 ไม่พบเนื้อร้องซิงค์ (ค้นเองได้ที่รีโมท > ควบคุม)';
+  } catch { if (lyricsKey === key) $('lyInfo').textContent = '⚠️ โหลดเนื้อร้องไม่ได้'; }
+}
+function renderLyrics() {
+  requestAnimationFrame(renderLyrics);
+  const box = $('lyrics');
+  if (!S || !S.current || !S.lyricsOn || !lyrics.synced || !playerReady || !player.getCurrentTime) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  const t = player.getCurrentTime() - (S.lyricsOffset || 0);
+  const L = lyrics.lines;
+  let i = -1;
+  for (let k = 0; k < L.length; k++) { if (L[k].time <= t) i = k; else break; }
+  const cur = L[i], next = L[i + 1];
+  let curText = cur ? (cur.text || '♪ ♪ ♪') : '';
+  let p = 0;
+  if (cur) {
+    const end = next ? next.time : cur.time + 5;
+    p = Math.min(1, (t - cur.time) / Math.max(0.5, (end - cur.time) * 0.92));
+  } else if (next && next.time - t < 6) {
+    curText = '● '.repeat(Math.max(1, Math.ceil(next.time - t))).trim(); // นับถอยหลังก่อนเริ่มร้อง
+  }
+  const el = $('lyCur');
+  if (el.textContent !== curText) {
+    el.textContent = curText; $('lyHl').textContent = curText;
+    const line = el.closest('.line'); line.style.fontSize = '';   // บรรทัดยาวให้ย่อตัวหนังสือจนพอดีจอ
+    const room = line.clientWidth * 0.97, need = el.offsetWidth;
+    if (need > room) line.style.fontSize = parseFloat(getComputedStyle(line).fontSize) * room / need + 'px';
+  }
+  $('lyHl').style.setProperty('--q', (100 - p * 100).toFixed(1) + '%');
+  const nt = cur ? (next ? next.text : '') : (next ? next.text : '');
+  if ($('lyNext').textContent !== nt) $('lyNext').textContent = nt;
+}
+requestAnimationFrame(renderLyrics);
+
+/* ---------- นำสถานะมาแสดง ---------- */
+let nowBarTimer = null, lastVocalCut = null, lastMusicLevel = null;
+function showNowBar() {
+  const nb = $('nowBar'); nb.classList.remove('hidden', 'fade');
+  clearTimeout(nowBarTimer); nowBarTimer = setTimeout(() => nb.classList.add('fade'), 9000);
+}
+function applyState() {
+  document.body.classList.toggle('has-song', !!S.current);
+  renderQueue(); renderBadges();
+  if (!playerReady) return;
+  const c = S.current;
+  if (!c) {
+    if (loadedId !== null) { player.stopVideo(); vcAudio.pause(); loadedId = null; }
+    $('nowBar').classList.add('hidden'); $('upNext').classList.add('hidden');
+  } else if (c.id !== loadedId) {
+    loadedId = c.id; lastPlaying = true;
+    vcAudio.pause(); vcAudio.removeAttribute('src'); vcReadyFor = null; vcFailedFor = null;
+    player.loadVideoById(c.videoId);
+    $('nowSinger').textContent = `🎤 ${c.singer}`;
+    $('nowTitle').textContent = c.title;
+    showNowBar();
+  }
+  if (c && S.playing !== lastPlaying) {
+    lastPlaying = S.playing;
+    S.playing ? player.playVideo() : player.pauseVideo();
+    toast(S.playing ? '▶ เล่นต่อ' : '⏸ หยุดชั่วคราว');
+  }
+  if (S.vocalCut !== lastVocalCut) {
+    if (!S.vocalCut) vcFailedFor = null;                        // ปิดแล้วเปิดใหม่ = ลองใหม่
+    if (c && lastVocalCut !== null) showNowBar();
+    lastVocalCut = S.vocalCut;
+  }
+  if (S.musicLevel !== lastMusicLevel) {
+    if (lastMusicLevel !== null) toast(`🎵 เสียงดนตรี ${S.musicLevel}%`, 'music');
+    lastMusicLevel = S.musicLevel;
+  }
+  loadLyrics();
+  prepareVocalCut();
+  applyVolume();
+}
+function renderBadges() {
+  if (!S) return;
+  const vc = S.vocalCut ? (vcActive() ? '<span class="on">🎚️ ตัดเสียงร้อง</span>' : (vcPreparing ? '<span>⏳ กำลังเตรียมเสียงตัดร้อง...</span>' : '<span>🎚️ ตัดเสียงร้อง (ไม่สำเร็จ)</span>')) : '';
+  $('badges').innerHTML = vc + (S.lyricsOffset ? `<span>คำร้อง ${S.lyricsOffset > 0 ? '+' : ''}${S.lyricsOffset}s</span>` : '');
+}
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function renderQueue() {
+  $('qCount').textContent = S.queue.length ? `(${S.queue.length})` : '';
+  $('queue').innerHTML = S.queue.length
+    ? S.queue.slice(0, 8).map((s, i) => `<li><span class="n">${i + 1}</span><img src="${esc(s.thumb)}" alt=""><div><div class="t">${esc(s.title)}</div><div class="s">🎤 ${esc(s.singer)}</div></div></li>`).join('')
+      + (S.queue.length > 8 ? `<li class="empty">...อีก ${S.queue.length - 8} เพลง</li>` : '')
+    : '<li class="empty">ยังไม่มีเพลงในคิว สแกน QR เพื่อเพิ่มเพลง</li>';
+}
+setInterval(() => {   // แจ้งคนร้องคนถัดไป
+  const box = $('upNext');
+  if (!S || !S.current || !S.queue.length || !playerReady || !player.getDuration) { box.classList.add('hidden'); return; }
+  const left = player.getDuration() - player.getCurrentTime();
+  if (left > 0 && left < 25) {
+    box.textContent = `⏭ ต่อไป: ${S.queue[0].singer} — ${S.queue[0].title}`;
+    box.classList.remove('hidden');
+  } else box.classList.add('hidden');
+}, 1000);
+
+socket.on('state', st => { S = st; if (started) applyState(); else { document.body.classList.toggle('has-song', !!S.current); renderQueue(); } });
+socket.on('command', c => { if (c.type === 'seek' && playerReady) { player.seekTo(c.to, true); player.playVideo(); } });
+socket.on('toast', m => toast(m));
+socket.on('cheer', ({ emoji, from }) => {
+  const el = document.createElement('div');
+  el.className = 'cheer';
+  el.style.left = (5 + Math.random() * 65) + '%';
+  el.innerHTML = `${emoji}${from ? `<small>${esc(from)}</small>` : ''}`;
+  $('cheers').appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+  if (emoji === '🎆' || emoji === '🎉') burst(4);
+});
+
+function toast(msg, kind) {   // kind เดียวกันแทนที่อันเก่า ไม่ซ้อนกันบังวิดีโอ
+  if (kind) document.querySelectorAll(`.toast[data-kind="${kind}"]`).forEach(x => x.remove());
+  const el = document.createElement('div');
+  if (kind) el.dataset.kind = kind;
+  el.className = 'toast'; el.textContent = msg;
+  $('toasts').appendChild(el);
+  setTimeout(() => { el.style.opacity = 0; setTimeout(() => el.remove(), 500); }, 2600);
+}
+
+/* ---------- เริ่ม / คีย์ลัด / รีโมทบนคอม ---------- */
+$('startBtn').onclick = () => {
+  started = true;
+  $('start').remove();
+  buildAudioGraph(); actx.resume();
+  if (S) applyState();
+};
+document.addEventListener('keydown', e => {
+  if (!started || e.target.tagName === 'INPUT') return;
+  const k = e.key.toLowerCase();
+  if (k === ' ') { e.preventDefault(); socket.emit('playpause'); }
+  else if (k === 'n') socket.emit('skip');
+  else if (k === 'v') socket.emit('vocalCut', !S.vocalCut);
+  else if (k === 'l') socket.emit('lyricsOn', !S.lyricsOn);
+  else if (k === '+' || k === '=') socket.emit('musicLevel', 20);
+  else if (k === '-') socket.emit('musicLevel', -20);
+  else if (k === 'q') document.body.classList.toggle('noside');
+  else if (k === 'r') toggleDrawer();
+  else if (k === 'arrowup') socket.emit('volume', S.volume + 5);
+  else if (k === 'arrowdown') socket.emit('volume', S.volume - 5);
+});
+function toggleDrawer() {
+  const d = $('drawer');
+  if (!$('drawerFrame').src) $('drawerFrame').src = '/remote?pc=1';
+  d.classList.toggle('hidden');
+}
+$('remoteBtn').onclick = toggleDrawer;
+
+/* ---------- นับถอยหลังปีใหม่ + พลุ ---------- */
+function nyTarget() {
+  const n = new Date();
+  if (n.getMonth() === 0 && n.getDate() === 1) return { y: n.getFullYear(), now: true };
+  return { y: n.getFullYear() + 1, t: new Date(n.getFullYear() + 1, 0, 1).getTime(), now: false };
+}
+let celebrated = false;
+function tickCountdown() {
+  const g = nyTarget();
+  $('nyYear').textContent = g.y;
+  if (g.now) {
+    $('countdown').textContent = '🎉 Happy New Year! 🎉';
+    if (!celebrated) { celebrated = true; celebrate(g.y); }
+    return;
+  }
+  let s = Math.max(0, Math.floor((g.t - Date.now()) / 1000));
+  const d = Math.floor(s / 86400); s %= 86400;
+  const h = Math.floor(s / 3600); s %= 3600;
+  const m = Math.floor(s / 60); s %= 60;
+  const pad = x => String(x).padStart(2, '0');
+  $('countdown').textContent = `อีก ${d ? d + ' วัน ' : ''}${pad(h)}:${pad(m)}:${pad(s)} จะถึงปีใหม่`;
+  if (!d && !h && !m && s <= 10 && s > 0) toast(`⏳ ${s}`);
+}
+setInterval(tickCountdown, 1000); tickCountdown();
+function celebrate(y) {
+  const c = $('fx'); c.style.zIndex = 8;
+  toast(`🎆 สวัสดีปีใหม่ ${y}! 🎆`);
+  const iv = setInterval(() => burst(2), 400);
+  setTimeout(() => { clearInterval(iv); c.style.zIndex = 0; }, 60000);
+}
+
+const cv = $('fx'), ctx = cv.getContext('2d');
+let parts = [];
+function resize() { cv.width = innerWidth; cv.height = innerHeight; }
+addEventListener('resize', resize); resize();
+function burst(n = 1) {
+  for (let b = 0; b < n; b++) {
+    const x = cv.width * (0.1 + Math.random() * 0.8), y = cv.height * (0.1 + Math.random() * 0.45);
+    const hue = Math.random() * 360;
+    for (let i = 0; i < 70; i++) {
+      const a = Math.random() * Math.PI * 2, sp = 1 + Math.random() * 5;
+      parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 60 + Math.random() * 40, hue: hue + Math.random() * 40 });
+    }
+  }
+}
+function fxLoop() {
+  requestAnimationFrame(fxLoop);
+  const idle = !document.body.classList.contains('has-song');
+  if (idle && Math.random() < 0.035) burst(1);
+  if (!parts.length) { ctx.clearRect(0, 0, cv.width, cv.height); return; }
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.globalCompositeOperation = 'lighter';
+  for (const p of parts) {
+    p.x += p.vx; p.y += p.vy; p.vy += 0.05; p.vx *= 0.985; p.vy *= 0.985; p.life--;
+    ctx.fillStyle = `hsla(${p.hue},100%,65%,${Math.max(0, p.life / 100)})`;
+    ctx.fillRect(p.x, p.y, 2.5, 2.5);
+  }
+  parts = parts.filter(p => p.life > 0);
+}
+fxLoop();

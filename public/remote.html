@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#1d0f3a">
+<title>🎤 รีโมทคาราโอเกะ</title>
+<style>
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+body { margin: 0; background: #12082a; color: #fff; font-family: "Kanit", "Prompt", "Sarabun", "Leelawadee UI", system-ui, sans-serif; font-size: 15px; padding-bottom: 76px; }
+header { position: sticky; top: 0; z-index: 3; background: linear-gradient(90deg, #3a1468, #1d0f3a); padding: 10px 14px; }
+.now { display: flex; gap: 10px; align-items: center; }
+.now img { width: 64px; height: 36px; object-fit: cover; border-radius: 6px; background: #000; }
+.now .t { font-size: 13px; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.now .s { font-size: 12px; color: #ffd23f; }
+.me { font-size: 12px; opacity: .8; margin-top: 4px; display: flex; justify-content: space-between; }
+.me a { color: #ff9fd0; }
+section { display: none; padding: 12px; }
+section.on { display: block; }
+nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; background: #1d0f3a; border-top: 1px solid rgba(255,255,255,.12); z-index: 3; }
+nav button { flex: 1; background: none; border: 0; color: #bbb; font: inherit; padding: 10px 0 14px; font-size: 13px; }
+nav button b { display: block; font-size: 22px; }
+nav button.on { color: #ffd23f; }
+.badge { background: #ff4f9a; color: #fff; border-radius: 99px; font-size: 11px; padding: 0 6px; vertical-align: top; }
+input[type=search], input[type=text] { width: 100%; font: inherit; font-size: 16px; padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.08); color: #fff; outline: none; }
+.badge:empty { display: none; }
+.row { display: flex; gap: 8px; align-items: center; }
+.btn { font: inherit; border: 0; border-radius: 12px; padding: 10px 14px; background: rgba(255,255,255,.12); color: #fff; cursor: pointer; }
+.btn.pri { background: linear-gradient(90deg, #ff6fb5, #ffd23f); color: #1a0b2e; font-weight: 700; }
+.btn.sm { padding: 6px 10px; font-size: 13px; border-radius: 9px; }
+.btn.danger { background: #b3264f; }
+.btn:active { transform: scale(.96); }
+label.chk { display: flex; gap: 8px; align-items: center; margin: 10px 2px; font-size: 14px; opacity: .9; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.chips button { font: inherit; font-size: 12px; border: 1px solid rgba(255,255,255,.2); background: none; color: #ddd; border-radius: 99px; padding: 4px 10px; }
+.item { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,.08); align-items: center; }
+.item img { width: 104px; height: 58px; object-fit: cover; border-radius: 8px; flex: none; background: #000; }
+.item .info { flex: 1; min-width: 0; }
+.item .t { font-size: 14px; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.item .m { font-size: 12px; opacity: .6; margin-top: 2px; }
+.item .acts { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.item.mine { background: rgba(255,210,63,.08); border-radius: 10px; }
+.num { font-weight: 800; color: #ffd23f; width: 20px; text-align: center; flex: none; }
+.empty { text-align: center; opacity: .6; padding: 30px 0; }
+.ctl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.ctl .btn { padding: 16px 4px; font-size: 15px; }
+.ctl .btn b { display: block; font-size: 26px; }
+.card { background: rgba(255,255,255,.06); border-radius: 14px; padding: 12px; margin-top: 12px; }
+.card h4 { margin: 0 0 8px; color: #ffd23f; font-size: 15px; }
+.switch { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; }
+.switch small { display: block; opacity: .6; font-size: 12px; }
+.music { padding: 6px 0 10px; }
+.music small { display: block; opacity: .6; font-size: 12px; }
+.music .row { margin-top: 8px; }
+.music .btn { flex: 1; min-height: 46px; }
+.music b { width: 64px; text-align: center; font-size: 18px; color: #ffd23f; }
+.music .btn:disabled { opacity: .35; }
+.tg { width: 52px; height: 30px; border-radius: 99px; background: #444; border: 0; position: relative; flex: none; }
+.tg::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: left .2s; }
+.tg.on { background: #ff4f9a; }
+.tg.on::after { left: 25px; }
+input[type=range] { width: 100%; accent-color: #ffd23f; }
+.cheers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.cheers button { font-size: 30px; padding: 8px 0; background: rgba(255,255,255,.08); border: 0; border-radius: 12px; }
+#toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); background: #ffd23f; color: #1a0b2e; font-weight: 700; padding: 10px 18px; border-radius: 12px; opacity: 0; transition: opacity .3s; pointer-events: none; z-index: 9; max-width: 90%; text-align: center; }
+#nameDlg { position: fixed; inset: 0; background: rgba(8,3,20,.92); z-index: 10; display: flex; align-items: center; justify-content: center; padding: 24px; }
+#nameDlg .box { width: 100%; max-width: 360px; text-align: center; }
+#nameDlg h2 { font-size: 26px; margin: 0 0 6px; }
+.spin { text-align: center; padding: 30px; opacity: .7; }
+</style>
+</head>
+<body>
+<header>
+  <div class="now" id="now"></div>
+  <div class="me"><span>🙋 <b id="myName"></b></span><a href="#" id="rename">เปลี่ยนชื่อ</a></div>
+</header>
+
+<section id="tab-search" class="on">
+  <form id="searchForm" class="row">
+    <input type="search" id="q" placeholder="ชื่อเพลง หรือ ศิลปิน" autocomplete="off" enterkeyhint="search">
+    <button class="btn pri">ค้นหา</button>
+  </form>
+  <label class="chk"><input type="checkbox" id="karaokeOnly" checked> ค้นเฉพาะเวอร์ชันคาราโอเกะ (ดนตรีล้วน มีเนื้อร้องบนจอ)</label>
+  <div class="chips" id="chips"></div>
+  <div id="results"></div>
+</section>
+
+<section id="tab-queue">
+  <div id="queueList"></div>
+  <div id="history"></div>
+</section>
+
+<section id="tab-ctl">
+  <div class="ctl">
+    <button class="btn" id="bPlay"><b>⏯</b>เล่น/หยุด</button>
+    <button class="btn" id="bReplay"><b>⏮</b>ร้องใหม่</button>
+    <button class="btn danger" id="bSkip"><b>⏭</b>ข้ามเพลง</button>
+  </div>
+  <div class="card">
+    <h4>🔊 ความดัง <span id="volV"></span></h4>
+    <input type="range" id="vol" min="0" max="100">
+  </div>
+  <div class="card">
+    <div class="switch"><div>🎚️ ตัดเสียงนักร้อง<small>ตัดเสียงร้องตรงกลางออก ใช้ได้ดีกับเพลงสเตอริโอทั่วไป (เพลงแรกต้องรอโหลดเสียงไม่กี่วินาที)</small></div><button class="tg" id="tVocal"></button></div>
+    <div class="music" id="musicBox">
+      <div>🎵 เสียงดนตรีตอนตัดเสียงร้อง<small id="musicHint"></small></div>
+      <div class="row">
+        <button class="btn" data-music="-20" aria-label="ลดเสียงดนตรี">− ลด</button>
+        <b id="musicV"></b>
+        <button class="btn" data-music="20" aria-label="เพิ่มเสียงดนตรี">+ เพิ่ม</button>
+      </div>
+    </div>
+    <div class="switch"><div>🎵 แสดงคำร้องซิงค์<small>ดึงคำร้องที่ตรงจังหวะจาก LRCLIB</small></div><button class="tg" id="tLyrics"></button></div>
+  </div>
+  <div class="card">
+    <h4>⏱ เลื่อนจังหวะคำร้อง <span id="offV"></span></h4>
+    <div class="row">
+      <button class="btn" data-off="-0.5" style="flex:1">◀ เร็วขึ้น 0.5s</button>
+      <button class="btn" data-off="0.5" style="flex:1">ช้าลง 0.5s ▶</button>
+    </div>
+    <h4 style="margin-top:12px">🔎 คำร้องไม่ตรงเพลง? ค้นเอง</h4>
+    <form id="lyForm" class="row"><input type="text" id="lyQ" placeholder="ชื่อเพลง ศิลปิน"><button class="btn">หา</button></form>
+  </div>
+  <div class="card">
+    <h4>🎉 ส่งกำลังใจขึ้นจอ</h4>
+    <div class="cheers" id="cheerBtns"></div>
+  </div>
+  <div class="card">
+    <button class="btn danger" id="bClear" style="width:100%">🗑 ล้างคิวทั้งหมด</button>
+  </div>
+</section>
+
+<nav>
+  <button data-tab="search" class="on"><b>🔍</b>เลือกเพลง</button>
+  <button data-tab="queue"><b>📋</b>คิว <span class="badge" id="qBadge"></span></button>
+  <button data-tab="ctl"><b>🎛️</b>ควบคุม</button>
+</nav>
+
+<div id="toast"></div>
+<div id="nameDlg" style="display:none">
+  <form class="box" id="nameForm">
+    <h2>🎤 ใครจะร้อง?</h2>
+    <p style="opacity:.7">ใส่ชื่อเล่น จะขึ้นบนจอตอนถึงคิว</p>
+    <input type="text" id="nameIn" maxlength="30" placeholder="ชื่อเล่น" required>
+    <button class="btn pri" style="width:100%;margin-top:12px;padding:14px">เข้าปาร์ตี้ 🎉</button>
+  </form>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="/remote.js"></script>
+</body>
+</html>

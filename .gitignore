@@ -1,0 +1,5 @@
+node_modules/
+cache/
+bin/
+backup/
+.version.json

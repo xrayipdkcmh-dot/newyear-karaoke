@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>🎆 คาราโอเกะปีใหม่ - จอหลัก</title>
+<link rel="stylesheet" href="/tv.css">
+</head>
+<body>
+<canvas id="fx"></canvas>
+
+<div id="stage">
+  <div id="playerWrap"><div id="player"></div></div>
+
+  <div id="idle">
+    <div class="ny-title">สวัสดีปีใหม่ <span id="nyYear"></span></div>
+    <div class="countdown" id="countdown"></div>
+    <div class="idle-qr">
+      <img id="qrBig" alt="QR">
+      <div>
+        <div class="big">📱 สแกนเพื่อเลือกเพลง</div>
+        <div class="url" id="urlBig"></div>
+        <div class="hint">มือถือต้องต่อ Wi-Fi วงเดียวกับคอมเครื่องนี้</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="lyrics" class="hidden">
+    <div class="line cur"><span class="kw"><span class="base" id="lyCur"></span><span class="hl" id="lyHl" aria-hidden="true"></span></span></div>
+    <div class="line nxt" id="lyNext"></div>
+  </div>
+  <div id="lyInfo" class="hidden"></div>
+
+  <div id="nowBar" class="hidden">
+    <div class="singer" id="nowSinger"></div>
+    <div class="title" id="nowTitle"></div>
+    <div class="badges" id="badges"></div>
+  </div>
+
+  <div id="upNext" class="hidden"></div>
+</div>
+
+<aside id="side">
+  <div class="qr-card">
+    <img id="qrSmall" alt="QR">
+    <div class="qr-text">สแกนเลือกเพลง<br><small id="urlSmall"></small></div>
+  </div>
+  <h3>คิวถัดไป <span id="qCount"></span></h3>
+  <ol id="queue"></ol>
+  <div class="keys">⌨️ Space หยุด/เล่น · N ข้าม · V ตัดเสียงร้อง · +/− เสียงดนตรี · L คำร้อง · Q ซ่อนแถบ · R รีโมท</div>
+</aside>
+
+<button id="remoteBtn" title="เปิดรีโมทบนคอม (R)">🎛️</button>
+<div id="drawer" class="hidden"><iframe id="drawerFrame" title="รีโมท"></iframe></div>
+
+<div id="toasts"></div>
+<div id="cheers"></div>
+
+<div id="start">
+  <div class="start-box">
+    <div class="ny-title-wrap"><span class="emo">🎆</span> <span class="ny-title small">คาราโอเกะปีใหม่</span> <span class="emo">🎆</span></div>
+    <button id="startBtn">▶ เริ่มปาร์ตี้</button>
+    <p>กดหนึ่งครั้งเพื่อให้เบราว์เซอร์อนุญาตเล่นเสียง แล้วกด F11 เพื่อเต็มจอ</p>
+  </div>
+</div>
+
+<audio id="vcAudio" preload="auto"></audio>
+<script src="/socket.io/socket.io.js"></script>
+<script src="/tv.js"></script>
+</body>
+</html>
