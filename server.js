@@ -40,8 +40,10 @@ function lanAddresses() {
     }
   }
   // ให้ Wi-Fi / Ethernet ปกติมาก่อน, เลี่ยงพวก VirtualBox / vEthernet / WSL
-  const bad = /virtual|vbox|vmware|vethernet|wsl|docker|hyper-v|loopback|tailscale|zerotier/i;
-  out.sort((x, y) => (bad.test(x.name) ? 1 : 0) - (bad.test(y.name) ? 1 : 0)
+  const bad = /virtual|vbox|vmware|vethernet|wsl|docker|hyper-v|loopback|tailscale|zerotier|vpn|\btap|\btun|wireguard|wintun|nordlynx/i;
+  // Wi-Fi มาก่อน แล้วสายแลนตัวหลัก ส่วนการ์ดอื่น (VPN มักชื่อ "Ethernet 2", "Local Area Connection") ไว้ท้ายสุด
+  const rank = n => bad.test(n) ? 3 : /wi-?fi|wlan|wireless/i.test(n) ? 0 : /^(ethernet|en0|eth0)$/i.test(n) ? 1 : 2;
+  out.sort((x, y) => rank(x.name) - rank(y.name)
     || (x.address.startsWith('192.168.') ? -1 : 0) - (y.address.startsWith('192.168.') ? -1 : 0));
   return out;
 }
@@ -115,7 +117,10 @@ async function findLyrics(title, author, seconds, customQuery) {
       const best = list[0];
       if (best.syncedLyrics || best.plainLyrics) {
         return {
-          found: true, synced: !!best.syncedLyrics, trackName: best.trackName, artistName: best.artistName,
+          found: true, synced: !!best.syncedLyrics,
+          // ความยาวต่างจากคลิปมาก แปลว่าคลิปมีช่วงนำหรือตัดต่อ เวลาคำร้องจะไม่ตรง (ถ้าค้นเองให้เชื่อคนค้น)
+          mismatch: q !== customQuery && !!seconds && !!best.duration && Math.abs(best.duration - seconds) > 8,
+          trackName: best.trackName, artistName: best.artistName,
           lines: best.syncedLyrics ? parseLrc(best.syncedLyrics) : String(best.plainLyrics).split('\n').map(text => ({ time: null, text })),
         };
       }

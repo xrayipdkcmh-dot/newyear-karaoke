@@ -138,7 +138,7 @@ async function loadLyrics() {
     const r = await fetch('/api/lyrics?' + qs).then(r => r.json());
     if (lyricsKey !== key) return;
     lyrics = r;
-    $('lyInfo').textContent = r.found
+    $('lyInfo').textContent = r.mismatch && r.synced ? '⏱ เวลาคำร้องไม่ตรงกับคลิปนี้ จึงไม่ซ้อนคำร้อง (ค้นเองได้ที่รีโมท > ควบคุม)' : r.found
       ? (r.synced ? `🎵 คำร้อง: ${r.trackName} - ${r.artistName}` : `📝 พบเนื้อร้องแต่ไม่มีเวลาซิงค์: ${r.trackName}`)
       : '🙈 ไม่พบเนื้อร้องซิงค์ (ค้นเองได้ที่รีโมท > ควบคุม)';
   } catch { if (lyricsKey === key) $('lyInfo').textContent = '⚠️ โหลดเนื้อร้องไม่ได้'; }
@@ -146,7 +146,7 @@ async function loadLyrics() {
 function renderLyrics() {
   requestAnimationFrame(renderLyrics);
   const box = $('lyrics');
-  if (!S || !S.current || !S.lyricsOn || !lyrics.synced || !playerReady || !player.getCurrentTime) { box.classList.add('hidden'); return; }
+  if (!S || !S.current || !S.lyricsOn || !lyrics.synced || lyrics.mismatch || !playerReady || !player.getCurrentTime) { box.classList.add('hidden'); return; }
   box.classList.remove('hidden');
   const t = player.getCurrentTime() - (S.lyricsOffset || 0);
   const L = lyrics.lines;
