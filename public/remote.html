@@ -47,8 +47,9 @@ label.chk { display: flex; gap: 8px; align-items: center; margin: 10px 2px; font
 .ctl .btn b { display: block; font-size: 26px; }
 .card { background: rgba(255,255,255,.06); border-radius: 14px; padding: 12px; margin-top: 12px; }
 .card h4 { margin: 0 0 8px; color: #ffd23f; font-size: 15px; }
-.switch { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; }
+.switch { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 6px 0; }
 .switch small { display: block; opacity: .6; font-size: 12px; }
+.switch small.warn { opacity: 1; color: #ffd23f; }
 .music { padding: 6px 0 10px; }
 .music small { display: block; opacity: .6; font-size: 12px; }
 .music .row { margin-top: 8px; }
@@ -80,7 +81,7 @@ input[type=range] { width: 100%; accent-color: #ffd23f; }
     <input type="search" id="q" placeholder="ชื่อเพลง หรือ ศิลปิน" autocomplete="off" enterkeyhint="search">
     <button class="btn pri">ค้นหา</button>
   </form>
-  <label class="chk"><input type="checkbox" id="karaokeOnly" checked> ค้นเฉพาะเวอร์ชันคาราโอเกะ (ดนตรีล้วน มีเนื้อร้องบนจอ)</label>
+  <label class="chk"><input type="checkbox" id="karaokeOnly" checked> ค้นเฉพาะเวอร์ชันคาราโอเกะ (มักไม่มีเสียงนักร้อง) เอาติ๊กออกถ้าอยากได้เพลงที่มีเสียงนักร้อง</label>
   <div class="chips" id="chips"></div>
   <div id="results"></div>
 </section>
@@ -101,7 +102,7 @@ input[type=range] { width: 100%; accent-color: #ffd23f; }
     <input type="range" id="vol" min="0" max="100">
   </div>
   <div class="card">
-    <div class="switch"><div>🎚️ ตัดเสียงนักร้อง<small>ตัดเสียงร้องตรงกลางออก ใช้ได้ดีกับเพลงสเตอริโอทั่วไป (เพลงแรกต้องรอโหลดเสียงไม่กี่วินาที)</small></div><button class="tg" id="tVocal"></button></div>
+    <div class="switch"><div>🎚️ ตัดเสียงนักร้อง<small id="vocalHint"></small></div><button class="tg" id="tVocal"></button></div>
     <div class="music" id="musicBox">
       <div>🎵 เสียงดนตรีตอนตัดเสียงร้อง<small id="musicHint"></small></div>
       <div class="row">

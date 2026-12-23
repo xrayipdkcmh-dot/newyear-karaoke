@@ -279,7 +279,7 @@ io.on('connection', socket => {
     };
     if (playNext) state.queue.unshift(item); else state.queue.push(item);
     if (!state.current) playNextFromQueue(); else broadcast();
-    socket.emit('toast', playNext ? 'แทรกเป็นเพลงถัดไปแล้ว' : `เพิ่มเข้าคิวแล้ว (ลำดับที่ ${state.queue.indexOf(item) + 1})`);
+    socket.emit('toast', state.current === item ? 'เริ่มเล่นเพลงของคุณแล้ว' : playNext ? 'แทรกเป็นเพลงถัดไปแล้ว' : `เพิ่มเข้าคิวแล้ว (ลำดับที่ ${state.queue.indexOf(item) + 1})`);
   });
   on('remove', id => { state.queue = state.queue.filter(s => s.id !== id); broadcast(); });
   on('move', ({ id, dir } = {}) => {
