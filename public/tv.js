@@ -37,7 +37,9 @@ window.onYouTubeIframeAPIReady = () => {
   });
 };
 
-/* ---------- ตัดเสียงร้อง (center-channel cancel ด้วย Web Audio) ---------- */
+/* ---------- ตัดเสียงร้อง ----------
+   แบบหลัก: เซิร์ฟเวอร์แยกเสียงด้วย AI ส่งดนตรีมาทีละท่อน (aiPlayer)
+   แบบสำรองเมื่อใช้ AI ไม่ได้: center-channel cancel ด้วย Web Audio (vcAudio) */
 const vcAudio = $('vcAudio');
 let actx = null, vcGain = null, sideMeter = null, midMeter = null;
 let vcReadyFor = null, vcPreparing = null, vcFailedFor = null;
@@ -73,12 +75,94 @@ function checkMono() {
   monoTicks = loudness(sideMeter) < mid * 0.02 ? monoTicks + 1 : -Infinity;
   if (monoTicks >= 40) vcGiveUp('เพลงนี้เป็นเสียงโมโน ตัดเสียงร้องไม่ได้ ใช้เสียงต้นฉบับแทน');
 }
+/* ---------- ดนตรีจาก AI: ท่อนละ 5 วิ ต่อกันบนเวลาเดียวกับวิดีโอ ---------- */
+const AI_STEP = 5, AI_FADE = 0.05, AI_RATE = 44100;             // ต้องตรงกับ separate.js
+let aiInfo = null;                                              // { id, state, chunks, done, complete, error, ms }
+let aiOn = false;                                               // กำลังใช้เสียงจาก AI อยู่
+let aiServer = 'ready';                                         // ready | setup (กำลังติดตั้ง) | off
+const aiPlayer = {
+  id: null, bufs: new Map(), playing: false, base: 0, nodes: new Map(), late: 0,   // base = เวลา actx ที่ตรงกับวินาที 0 ของเพลง
+  async load(c) {
+    if (this.bufs.has(c)) return;
+    const id = this.id;
+    this.bufs.set(c, null);
+    try {
+      const r = await fetch(`/api/ai/${id}/${c}`);
+      if (!r.ok) throw new Error(r.status);
+      const d = new Int16Array(await r.arrayBuffer()), b = actx.createBuffer(2, d.length / 2, AI_RATE);
+      const L = b.getChannelData(0), R = b.getChannelData(1);
+      for (let i = 0; i < L.length; i++) { L[i] = d[2 * i] / 32768; R[i] = d[2 * i + 1] / 32768; }
+      if (this.id === id) this.bufs.set(c, b);
+    } catch { if (this.id === id) this.bufs.delete(c); }
+  },
+  reset(id) { this.stop(); this.id = id; this.bufs.clear(); },
+  stop() {
+    this.playing = false;
+    for (const n of this.nodes.values()) { n.g.gain.setTargetAtTime(0, actx.currentTime, 0.01); n.s.stop(actx.currentTime + 0.06); }
+    this.nodes.clear();
+  },
+  tick(t) {                                                     // เรียกทุก 200 ms ตอนวิดีโอเล่นอยู่ที่วินาที t
+    const now = actx.currentTime;
+    if (this.playing) {
+      this.late = Math.abs(now - this.base - t) > 0.15 ? this.late + 1 : 0;
+      if (this.late >= 2) this.stop();                          // วิดีโอกระโดดหรือสะดุด ตั้งเวลาใหม่
+    }
+    if (!this.playing) { this.playing = true; this.late = 0; this.base = now - t; }
+    const first = Math.max(0, Math.floor((t - AI_FADE) / AI_STEP));
+    for (let c = first; c <= first + 2; c++) {
+      if (aiInfo.done[c] !== '1') continue;
+      const b = this.bufs.get(c);
+      if (!b) { this.load(c); continue; }
+      if (this.nodes.has(c)) continue;
+      const at = this.base + c * AI_STEP - AI_FADE, off = Math.max(0, now + 0.02 - at);
+      if (off >= b.duration) continue;
+      const s = actx.createBufferSource(), g = actx.createGain();
+      s.buffer = b; s.connect(g); g.connect(vcGain);
+      if (off > 0) { g.gain.setValueAtTime(0, now); g.gain.linearRampToValueAtTime(1, now + 0.05); }
+      s.start(at + off, off);
+      s.onended = () => { if (this.nodes.get(c) && this.nodes.get(c).s === s) this.nodes.delete(c); };
+      this.nodes.set(c, { s, g });
+    }
+    for (const c of this.bufs.keys()) if (c < first - 1 || c > first + 3) this.bufs.delete(c);
+  },
+};
+function aiHas(c) { return c >= aiInfo.chunks || !!aiPlayer.bufs.get(c); }
+/* ใช้ AI เมื่อมีเสียงพร้อมที่จุดที่กำลังเล่นและท่อนถัดไป และเครื่องทำทันความเร็วเพลง */
+function aiUsable(t) {
+  if (!aiInfo || !S || !S.vocalCut || !S.current || aiInfo.id !== S.current.videoId || !aiInfo.chunks) return false;
+  const c = Math.floor(t / AI_STEP);
+  if (aiOn) return aiHas(c);
+  if (!aiInfo.complete && aiInfo.ms > AI_STEP * 800) return false;
+  for (const k of [c, c + 1]) if (k < aiInfo.chunks && aiInfo.done[k] === '1') aiPlayer.load(k);
+  return aiHas(c) && aiHas(c + 1);
+}
+/* AI ยังมีโอกาสมาทัน ไม่ต้องสลับไปใช้แบบสำรองก่อน */
+function aiComing() {
+  if (aiServer !== 'ready') return false;
+  if (!aiInfo) return true;                                     // เพิ่งขึ้นเพลง ยังไม่ได้ถามเซิร์ฟเวอร์
+  return !aiInfo.error && (aiInfo.complete || !(aiInfo.ms > AI_STEP * 800));
+}
+let aiBusy = false;
+async function pollAI() {
+  if (!started || !playerReady || !actx || !S || !S.vocalCut || !S.current || aiBusy) return;
+  const id = S.current.videoId;
+  if (aiPlayer.id !== id) { aiPlayer.reset(id); aiInfo = null; }
+  if (aiInfo && aiInfo.complete) return;
+  aiBusy = true;
+  try {
+    const r = await fetch(`/api/ai/${id}/status?at=${Math.floor(player.getCurrentTime() || 0)}`).then(r => r.json());
+    aiServer = r.state;
+    if (S.current && S.current.videoId === id) { aiInfo = { id, ...r }; renderBadges(); }
+  } catch { aiServer = 'off'; } finally { aiBusy = false; }
+}
+setInterval(pollAI, 700);
 function vcGiveUp(msg) {
   vcFailedFor = S.current && S.current.videoId; vcReadyFor = null;
   toast('⚠️ ' + msg); renderBadges(); applyVolume();
 }
-vcAudio.addEventListener('error', () => { if (vcActive()) vcGiveUp('เล่นเสียงตัดร้องไม่ได้ ใช้เสียงต้นฉบับแทน'); });
-function vcActive() { return !!(S && S.vocalCut && S.current && vcReadyFor === S.current.videoId); }
+vcAudio.addEventListener('error', () => { if (vcActive() && !aiOn) vcGiveUp('เล่นเสียงตัดร้องไม่ได้ ใช้เสียงต้นฉบับแทน'); });
+function lrReady() { return !!(S && S.vocalCut && S.current && vcReadyFor === S.current.videoId); }
+function vcActive() { return !!(S && S.vocalCut && S.current) && (aiOn || (lrReady() && !aiComing())); }
 async function prepareVocalCut() {
   if (!S || !S.vocalCut || !S.current) return;
   const vid = S.current.videoId;
@@ -97,10 +181,14 @@ async function prepareVocalCut() {
     console.warn(e);
   } finally { if (vcPreparing === vid) vcPreparing = null; renderBadges(); applyVolume(); }
 }
+let appliedCut = null;     // ตอนนี้ปิดเสียงวิดีโอไว้หรือไม่
 function applyVolume() {
   if (!playerReady) return;
   const vol = S ? S.volume : 80;
-  if (vcActive()) {
+  if (!S || !S.vocalCut || !S.current) { aiOn = false; if (actx && aiPlayer.playing) aiPlayer.stop(); }
+  appliedCut = vcActive();
+  renderBadges();
+  if (appliedCut) {
     player.mute();
     if (vcGain) vcGain.gain.setTargetAtTime(vol / 100 * S.musicLevel / 100, actx.currentTime, 0.03);
   } else {
@@ -109,9 +197,18 @@ function applyVolume() {
   }
 }
 setInterval(() => {   // ซิงค์เสียงตัดร้องให้ตรงกับวิดีโอ
-  if (!playerReady || !vcActive()) return;
+  if (!playerReady || !S || !S.vocalCut || !S.current || !actx) return;
   const st = player.getPlayerState();
   const t = player.getCurrentTime();
+  const use = aiUsable(t);
+  if (use !== aiOn) { aiOn = use; if (!use) aiPlayer.stop(); }
+  if (vcActive() !== appliedCut) applyVolume();
+  if (aiOn) {
+    if (st === YT.PlayerState.PLAYING) aiPlayer.tick(t); else if (aiPlayer.playing) aiPlayer.stop();
+    if (!vcAudio.paused) vcAudio.pause();
+    return;
+  }
+  if (!vcActive()) return;
   if (st === YT.PlayerState.PLAYING) {
     if (vcAudio.seeking) return;
     if (Math.abs(vcAudio.currentTime - t) > 0.25) vcAudio.currentTime = t;
@@ -186,11 +283,12 @@ function applyState() {
   if (!playerReady) return;
   const c = S.current;
   if (!c) {
-    if (loadedId !== null) { player.stopVideo(); vcAudio.pause(); loadedId = null; }
+    if (loadedId !== null) { player.stopVideo(); vcAudio.pause(); aiOn = false; if (actx) aiPlayer.stop(); loadedId = null; }
     $('nowBar').classList.add('hidden'); $('upNext').classList.add('hidden');
   } else if (c.id !== loadedId) {
     loadedId = c.id; lastPlaying = true;
     vcAudio.pause(); vcAudio.removeAttribute('src'); vcReadyFor = null; vcFailedFor = null;
+    aiOn = false; aiInfo = null; if (actx) aiPlayer.reset(c.videoId);
     player.loadVideoById(c.videoId);
     $('nowSinger').textContent = `🎤 ${c.singer}`;
     $('nowTitle').textContent = c.title;
@@ -216,7 +314,7 @@ function applyState() {
 }
 function renderBadges() {
   if (!S) return;
-  const vc = S.vocalCut ? (vcActive() ? '<span class="on">🎚️ ตัดเสียงร้อง</span>' : (vcPreparing ? '<span>⏳ กำลังเตรียมเสียงตัดร้อง...</span>' : '<span>🎚️ ตัดเสียงร้อง (ไม่สำเร็จ)</span>')) : '';
+  const vc = S.vocalCut ? (aiOn ? '<span class="on">🎚️ ตัดเสียงร้อง (AI)</span>' : vcActive() ? '<span class="on">🎚️ ตัดเสียงร้อง</span>' : (vcPreparing || aiComing() ? '<span>⏳ กำลังเตรียมเสียงตัดร้อง...</span>' : '<span>🎚️ ตัดเสียงร้อง (ไม่สำเร็จ)</span>')) : '';
   $('badges').innerHTML = vc + (S.lyricsOffset ? `<span>คำร้อง ${S.lyricsOffset > 0 ? '+' : ''}${S.lyricsOffset}s</span>` : '');
 }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

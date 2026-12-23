@@ -4,7 +4,9 @@ const http = require('http');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const crypto = require('crypto');
+const zlib = require('zlib');
+const { spawn, fork } = require('child_process');
 const { Server } = require('socket.io');
 const QRCode = require('qrcode');
 const yts = require('yt-search');
@@ -141,7 +143,7 @@ app.get('/api/lyrics', async (req, res) => {
   res.json(await findLyrics(req.query.title, req.query.author, Number(req.query.seconds) || 0, req.query.q));
 });
 
-// ---------- ตัดเสียงนักร้อง: โหลดเสียงด้วย yt-dlp แล้วให้เบราว์เซอร์ทำ center-cancel ----------
+// ---------- ตัดเสียงนักร้อง: โหลดเสียงด้วย yt-dlp แล้วแยกเสียงด้วย AI (ถ้าใช้ AI ไม่ได้ เบราว์เซอร์ทำ center-cancel แทน) ----------
 function ytdlpName() {
   return process.platform === 'win32' ? 'yt-dlp.exe' : process.platform === 'darwin' ? 'yt-dlp_macos' : 'yt-dlp';
 }
@@ -228,6 +230,118 @@ app.get('/api/audio/:id', (req, res) => {
   res.sendFile(f, { dotfiles: 'allow' });
 });
 
+// ---------- แยกเสียงนักร้องด้วย AI (separate.js) ----------
+// ไฟล์ที่ต้องใช้ โหลดครั้งแรกครั้งเดียว ตรวจ sha256 ก่อนใช้เสมอ
+const AI_MODEL = { file: 'UVR_MDXNET_3_9662.onnx', sha: 'e02220e80d8253f4c2209f8924298b2b686bbdf2868b788ff5500fb9bd94aadc',
+  url: 'https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR_MDXNET_3_9662.onnx' };
+const FFMPEG_SHA = {
+  'win32-x64': '8883a3dffbd0a16cf4ef95206ea05283f78908dbfb118f73c83f4951dcc06d77',
+  'linux-x64': 'bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa',
+  'darwin-x64': '929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106',
+  'darwin-arm64': '8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa',
+};
+async function fetchChecked(url, sha, dest, gz) {
+  if (fs.existsSync(dest)) return dest;
+  console.log('กำลังดาวน์โหลดส่วนตัดเสียงร้อง AI (ครั้งแรกครั้งเดียว)...', path.basename(dest));
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('ดาวน์โหลดไม่สำเร็จ HTTP ' + r.status);
+  let buf = Buffer.from(await r.arrayBuffer());
+  if (crypto.createHash('sha256').update(buf).digest('hex') !== sha) throw new Error('ไฟล์โหลดมาไม่สมบูรณ์ ' + path.basename(dest));
+  if (gz) buf = zlib.gunzipSync(buf);
+  fs.writeFileSync(dest + '.tmp', buf, { mode: 0o755 });
+  fs.renameSync(dest + '.tmp', dest);
+  return dest;
+}
+const ai = { state: 'setup', worker: null, jobs: new Map() };   // state: setup | ready | off,  jobs: videoId -> { chunks, done, complete, error, ms }
+const aiFile = id => path.join(CACHE_DIR, id + '.ai.pcm');
+async function setupAI() {
+  if (process.env.NO_AI === '1') { ai.state = 'off'; return; }
+  try {
+    require.resolve('onnxruntime-node');
+    const key = `${process.platform}-${process.arch}`;
+    const model = await fetchChecked(AI_MODEL.url, AI_MODEL.sha, path.join(BIN_DIR, AI_MODEL.file));
+    const ffmpeg = await fetchChecked(`https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-${key}.gz`, FFMPEG_SHA[key],
+      path.join(BIN_DIR, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'), true);
+    startWorker(model, ffmpeg);
+  } catch (e) {
+    ai.state = 'off';
+    console.warn('ใช้ AI ตัดเสียงร้องไม่ได้ จะใช้วิธีเดิมแทน:', e.code === 'MODULE_NOT_FOUND' ? 'ยังไม่ได้ติดตั้ง onnxruntime-node' : e.message);
+  }
+}
+let workerCrashes = 0;
+function startWorker(model, ffmpeg) {
+  const w = ai.worker = fork(path.join(ROOT, 'separate.js'), [model, ffmpeg], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true });
+  w.on('error', e => console.warn('AI error', e.message));
+  w.on('message', m => {
+    if (m.ready) { ai.state = 'ready'; console.log('🎚️ AI ตัดเสียงร้องพร้อมใช้'); prefetch(); return; }
+    if (m.fatal) { console.warn('AI error', m.fatal); return; }
+    const j = ai.jobs.get(m.id);
+    if (!j || j.complete) return;
+    if (m.chunks) { j.chunks = m.chunks; j.done = Array(m.chunks).fill(0); }
+    if (m.chunk !== undefined) { j.done[m.chunk] = 1; j.ms = j.ms ? j.ms * 0.7 + m.ms * 0.3 : m.ms; }
+    if (m.complete) { j.complete = true; pruneAI(); }
+    if (m.error) { j.error = m.error; console.warn('AI error', m.id, m.error); }
+  });
+  w.on('exit', () => {   // ล้มระหว่างงานให้เปิดใหม่ ถ้าล้มซ้ำๆ กลับไปใช้วิธีเดิม
+    ai.state = 'off';
+    for (const [id, j] of ai.jobs) if (!j.complete) ai.jobs.delete(id);
+    if (workerCrashes++ < 2) setTimeout(() => startWorker(model, ffmpeg), 1000);
+    else console.warn('AI ตัดเสียงร้องหยุดทำงาน จะใช้วิธีเดิมแทน');
+  });
+}
+const CHUNK_BYTES = (44100 * 5 + 2 * 2205) * 4;     // ต้องตรงกับ separate.js และ tv.js
+const MAX_AI_FILES = 40;                            // เพลงละราว 50 MB เก็บไว้ไม่เกินประมาณ 2 GB
+function pruneAI() {
+  const keep = new Set([state.current, ...state.queue].filter(Boolean).map(s => s.videoId + '.ai.pcm'));
+  const files = fs.readdirSync(CACHE_DIR).filter(n => n.endsWith('.ai.pcm')).map(n => ({ n, t: fs.statSync(path.join(CACHE_DIR, n)).mtimeMs })).sort((a, b) => b.t - a.t);
+  for (const { n } of files.slice(MAX_AI_FILES)) if (!keep.has(n)) { try { fs.unlinkSync(path.join(CACHE_DIR, n)); ai.jobs.delete(n.slice(0, 11)); } catch {} }
+}
+function aiJob(id) {
+  let j = ai.jobs.get(id);
+  if (!j && fs.existsSync(aiFile(id))) {            // เคยทำไว้แล้วจากรอบก่อน
+    const chunks = fs.statSync(aiFile(id)).size / CHUNK_BYTES;
+    if (Number.isInteger(chunks) && chunks > 0) ai.jobs.set(id, j = { chunks, done: Array(chunks).fill(1), complete: true });
+  }
+  return j;
+}
+let playhead = { id: null, at: 0 };                  // จอหลักบอกว่ากำลังเล่นถึงไหน จะได้ทำท่อนนั้นก่อน
+function scheduleAI() {
+  if (ai.state !== 'ready' || !state.vocalCut) return;
+  const want = [];
+  for (const s of [state.current, ...state.queue.slice(0, 3)]) {
+    if (!s || want.some(w => w.id === s.videoId)) continue;
+    const file = cachedAudio(s.videoId);
+    let j = aiJob(s.videoId);
+    if (!file || (j && (j.complete || j.error))) continue;
+    if (!j) ai.jobs.set(s.videoId, j = { chunks: 0, done: [], complete: false });
+    want.push({ id: s.videoId, file, out: aiFile(s.videoId), at: s === state.current && playhead.id === s.videoId ? playhead.at : 0 });
+  }
+  if (want.length) ai.worker.send({ jobs: want });
+}
+app.get('/api/ai/:id/status', (req, res) => {
+  const { id } = req.params, at = Number(req.query.at) || 0;
+  if (!VALID_ID.test(id)) return res.status(400).json({ error: 'bad id' });
+  const j = aiJob(id);
+  if (state.current && state.current.videoId === id && !(j && j.complete)) {
+    const moved = playhead.id !== id || Math.abs(at - playhead.at) > 8;   // เพิ่งเปิดปุ่ม หรือกระโดดไปช่วงอื่นของเพลง
+    playhead = { id, at };
+    if (moved || !j) scheduleAI();
+  }
+  res.json({ state: ai.state, chunks: j ? j.chunks : 0, done: j ? j.done.join('') : '', complete: !!(j && j.complete), error: !!(j && j.error), ms: j ? j.ms || 0 : 0 });
+});
+app.get('/api/ai/:id/:chunk', (req, res) => {
+  const { id } = req.params, c = Number(req.params.chunk), j = VALID_ID.test(id) && aiJob(id);
+  if (!j || !j.done[c]) return res.status(404).end();
+  fs.open(j.complete ? aiFile(id) : aiFile(id) + '.part', 'r', (e, fd) => {
+    if (e) return res.status(404).end();
+    fs.read(fd, Buffer.alloc(CHUNK_BYTES), 0, CHUNK_BYTES, c * CHUNK_BYTES, (e2, n, buf) => {
+      fs.close(fd, () => {});
+      if (e2 || n !== CHUNK_BYTES) return res.status(404).end();
+      res.type('application/octet-stream').send(buf);
+    });
+  });
+});
+
 // ---------- สถานะปาร์ตี้ (คิวเพลง) ----------
 let nextId = 1;
 const state = {
@@ -248,11 +362,12 @@ function broadcast() { io.emit('state', publicState()); prefetch(); }
 const prefetched = new Set();
 function prefetch() {
   if (!state.vocalCut) return;
-  for (const s of [state.current, state.queue[0]]) {
+  for (const s of [state.current, ...state.queue.slice(0, 3)]) {
     if (!s || prefetched.has(s.videoId)) continue;
     prefetched.add(s.videoId);
-    downloadAudio(s.videoId).catch(() => {});
+    downloadAudio(s.videoId).then(scheduleAI, () => {});
   }
+  scheduleAI();
 }
 function playNextFromQueue() {
   if (state.current) state.history.unshift(state.current);
@@ -314,7 +429,9 @@ server.on('error', e => {
   else console.error(e);
   process.exit(1);
 });
+for (const n of fs.readdirSync(CACHE_DIR)) if (n.endsWith('.ai.pcm.part')) { try { fs.unlinkSync(path.join(CACHE_DIR, n)); } catch {} }   // งานค้างจากรอบก่อน
 server.listen(PORT, '0.0.0.0', () => {
+  setupAI();
   const url = remoteUrl();
   console.log('\n🎆 ปาร์ตี้คาราโอเกะปีใหม่ พร้อมแล้ว!');
   console.log(`   จอทีวี/คอม:  http://localhost:${PORT}/tv`);

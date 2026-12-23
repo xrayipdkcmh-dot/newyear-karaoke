@@ -82,7 +82,7 @@ function render() {
   $('vocalHint').classList.toggle('warn', karaokeClip);
   $('vocalHint').textContent = karaokeClip
     ? 'เพลงนี้เป็นคลิปคาราโอเกะ มักไม่มีเสียงนักร้องอยู่แล้ว ไม่ต้องเปิดปุ่มนี้ ถ้าอยากได้เสียงนักร้อง ให้เอาติ๊ก "ค้นเฉพาะเวอร์ชันคาราโอเกะ" ออกแล้วค้นใหม่'
-    : 'ตัดเสียงร้องตรงกลางออก ใช้ได้ดีกับเพลงสเตอริโอทั่วไป (เพลงแรกต้องรอโหลดเสียงไม่กี่วินาที)';
+    : 'ใช้ AI แยกเสียงร้องออก เหลือแต่ดนตรี (เพิ่งเปิดหรือข้ามเพลง อาจรอสักครู่กว่าเสียงร้องจะหาย)';
   $('musicV').textContent = S.musicLevel + '%';
   $('musicHint').textContent = S.vocalCut ? 'ปรับได้ 0–400% ไม่กระทบเพลงที่ไม่ได้ตัดเสียงร้อง' : 'เปิด "ตัดเสียงนักร้อง" ก่อน แล้วปรับได้';
   document.querySelectorAll('[data-music]').forEach(b => { const d = Number(b.dataset.music); b.disabled = !S.vocalCut || (d < 0 ? S.musicLevel <= 0 : S.musicLevel >= 400); });
