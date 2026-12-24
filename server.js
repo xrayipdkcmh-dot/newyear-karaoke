@@ -127,25 +127,51 @@ async function findSheets(title, author, seconds, customQuery) {
     if (top) list = list.filter(x => norm(x.artistName) === norm(top.artistName) && sameSong(x.trackName, top.trackName));
   }
   if (!list.length) list = (await Promise.all([...new Set(queries)].map(search))).flat().filter(x => sameSong(x.trackName, title));
+  if (!custom) list = originalOnly(list, title);
   const seen = new Set();
   const sheets = list.filter(x => (x.syncedLyrics || x.plainLyrics) && !seen.has(x.syncedLyrics || x.id) && seen.add(x.syncedLyrics || x.id))
     .sort((a, b) => score(b) - score(a)).slice(0, 8).map(x => ({
       synced: !!x.syncedLyrics, trackName: x.trackName, artistName: x.artistName,
       // ความยาวต่างจากคลิปมาก แปลว่าคลิปมีช่วงนำหรือตัดต่อ ถ้ายังไม่ได้ปรับเวลาจะไม่ตรง (ถ้าค้นเองให้เชื่อคนค้น)
       mismatch: !custom && !!seconds && !!x.duration && Math.abs(x.duration - seconds) > 8,
-      lines: x.syncedLyrics ? parseLrc(x.syncedLyrics) : String(x.plainLyrics).split('\n').map(text => ({ time: null, text })),
+      lines: x.syncedLyrics ? parseLrc(x.syncedLyrics) : String(x.plainLyrics).split('\n').map(text => ({ time: null, text: withoutTranslation(text) })),
     }));
   if (!failed) sheetCache.set(key, sheets);
   return sheets;
+}
+// บางชุดใส่คำแปลหรือคำอ่านมาด้วย เอาเฉพาะคำที่ร้องจริง
+const SCRIPTS = { th: /\p{Script=Thai}/u, ko: /\p{Script=Hangul}/u, ja: /[\p{Script=Hiragana}\p{Script=Katakana}]/u, zh: /\p{Script=Han}/u, en: /\p{Script=Latin}/u };
+const scriptOf = text => Object.keys(SCRIPTS).find(k => SCRIPTS[k].test(text)) || '';
+// แบบที่ 1: "คำร้อง^คำแปล" ในบรรทัดเดียวกัน
+function withoutTranslation(text) {
+  return text.split('^').map(t => t.trim()).find(Boolean) || '';
+}
+// แบบที่ 2: คำแปลเป็นอีกบรรทัดที่เวลาเดียวกัน แต่คนละภาษา (บรรทัดแรกคือคำร้อง ส่วนภาษาเดียวกันคือร้องคู่ ให้เก็บไว้)
+function dropTranslatedLines(lines) {
+  let first = null;
+  return lines.filter(l => {
+    if (!l.text) return true;
+    if (!first || first.time !== l.time) { first = l; return true; }
+    return scriptOf(l.text) === scriptOf(first.text);
+  });
+}
+// แบบที่ 3: ทั้งชุดเป็นคำแปลหรือคำอ่าน ให้ตัดออกถ้ามีชุดที่เป็นภาษาเดียวกับชื่อคลิป
+function originalOnly(list, title) {
+  const prefer = keep => { const l = list.filter(keep); if (l.length) list = l; };
+  prefer(x => !/translat|romani[sz]|แปล|คำอ่าน/i.test(x.trackName + ' ' + x.artistName));
+  if (/\beng(lish)?\b|อังกฤษ|แปล|ซับ/i.test(title)) return list;    // คลิปเวอร์ชันอังกฤษหรือมีซับ ชื่อคลิปบอกภาษาที่ร้องไม่ได้
+  const script = scriptOf(String(title || ''));
+  if (script && script !== 'en') prefer(x => SCRIPTS[script].test(x.syncedLyrics || x.plainLyrics || ''));
+  return list;
 }
 function parseLrc(lrc) {
   const lines = [];
   for (const raw of String(lrc).split(/\r?\n/)) {
     const tags = [...raw.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
-    const text = raw.replace(/\[[^\]]*\]/g, '').trim();
+    const text = withoutTranslation(raw.replace(/\[[^\]]*\]/g, ''));
     for (const m of tags) lines.push({ time: Number(m[1]) * 60 + Number(m[2]), text });
   }
-  return lines.sort((a, b) => a.time - b.time);
+  return dropTranslatedLines(lines.sort((a, b) => a.time - b.time));
 }
 app.get('/api/lyrics', async (req, res) => {
   const { id, title, author, q } = req.query;
