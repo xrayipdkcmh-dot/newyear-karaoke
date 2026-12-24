@@ -49,7 +49,7 @@ function pair(a, b) {
 }
 function syncOne(lines, sub) {
   const chars = [], from = [];
-  const sung = lines.filter(l => l.text && l.time !== null);
+  const sung = lines.filter(l => l.text), timed = sung.length > 0 && sung[0].time !== null;
   for (const l of sung) { from.push(chars.length); chars.push(...letters(l.text)); }
   from.push(chars.length);
   if (!chars.length || !sub.chars.length || chars.length * sub.chars.length > MAX_CELLS) return null;
@@ -60,9 +60,10 @@ function syncOne(lines, sub) {
     if (p.length < 5) return;                        // บรรทัดสั้นอย่าง "Baby" ซ้ำบ่อย ไม่ใช้อ้างอิง
     long++;
     const first = p.slice(0, 3).find(x => x >= 0);
-    if (first !== undefined && p.filter(x => x >= 0).length >= p.length * 0.6) sure.push({ i, shift: sub.times[first] - l.time });
+    if (first !== undefined && p.filter(x => x >= 0).length >= p.length * 0.6) sure.push({ i, at: sub.times[first], shift: sub.times[first] - l.time });
   });
   if (sure.length < 8 || sure.length < long * 0.5) return null;
+  if (!timed) return { lines: placeLines(sung, sure), shift: 0, match: sure.length / long };
   const smooth = sure.map((_, k) => median(sure.slice(Math.max(0, k - AROUND), k + AROUND + 1).map(s => s.shift)));
   const off = median(sure.map((s, k) => Math.abs(s.shift - smooth[k])));
   if (off > 0.6) return null;                        // เวลากระจัดกระจาย ข้อความคล้ายกันแต่คงไม่ใช่ท่อนเดียวกัน
@@ -79,6 +80,14 @@ function syncOne(lines, sub) {
     return { time: Math.round(prev * 100) / 100, text: l.text };
   });
   return { lines: fixed, shift: median(smooth), off, match: sure.length / long };
+}
+/* เนื้อร้องที่ไม่มีเวลามาเลย: บรรทัดที่เจอในซับใช้เวลาของซับ ที่เหลือแบ่งเวลาเท่าๆ กันระหว่างบรรทัดที่เจอ */
+function placeLines(sung, sure) {
+  return sung.map((l, i) => {
+    const a = sure.findLast(s => s.i <= i), b = sure.find(s => s.i >= i);
+    const at = !a ? b.at - (b.i - i) * 3 : !b ? a.at + (i - a.i) * 3 : a === b ? a.at : a.at + (b.at - a.at) * (i - a.i) / (b.i - a.i);
+    return { time: Math.round(Math.max(0, at) * 100) / 100, text: l.text };
+  });
 }
 /* sheets: [[{ time, text }]], tracks: ซับแต่ละแบบเรียงจากที่น่าเชื่อที่สุด -> { index, lines, ... } หรือ null ถ้าข้อความไม่ตรงกันพอ */
 function syncToCaptions(sheets, tracks) {

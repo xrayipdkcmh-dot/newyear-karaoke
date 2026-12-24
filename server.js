@@ -137,7 +137,7 @@ async function findSheets(title, author, seconds, customQuery) {
       synced: !!x.syncedLyrics, trackName: x.trackName, artistName: x.artistName,
       // ความยาวต่างจากคลิปมาก แปลว่าคลิปมีช่วงนำหรือตัดต่อ ถ้ายังไม่ได้ปรับเวลาจะไม่ตรง (ถ้าค้นเองให้เชื่อคนค้น)
       mismatch: !custom && !!seconds && !!x.duration && Math.abs(x.duration - seconds) > 8,
-      lines: x.syncedLyrics ? parseLrc(x.syncedLyrics) : String(x.plainLyrics).split('\n').map(text => ({ time: null, text: withoutTranslation(text) })),
+      lines: x.syncedLyrics ? parseLrc(x.syncedLyrics) : String(x.plainLyrics).split('\n').map(text => ({ time: null, text: withoutTranslation(text.replace(/\[[^\]]*\]/g, '')) })),
     }));
   if (!failed) sheetCache.set(key, sheets);
   return sheets;
@@ -180,8 +180,10 @@ app.get('/api/lyrics', async (req, res) => {
   const { id, title, author, q } = req.query;
   const sheets = await findSheets(title, author, Number(req.query.seconds) || 0, q);
   let synced = sheets.filter(s => s.synced);
-  const caps = VALID_ID.test(id) && !KARAOKE_CLIP.test(title) ? captionsFor(id, songLanguage(synced, title)) : { done: true, tracks: [] };
+  const caps = VALID_ID.test(id) && !KARAOKE_CLIP.test(title) ? captionsFor(id, songLanguage(sheets, title)) : { done: true, tracks: [] };
   if (!synced.length) {
+    const placed = sheets.length && caps.tracks.length ? syncToText(caps, sheets) : null;   // มีเนื้อร้องแต่ไม่มีเวลา ใช้เวลาจากซับ
+    if (placed) return res.json({ ...placed, synced: true, found: true, mismatch: false, pending: false });
     const own = !q && caps.done && captionSheet(caps, title);          // ไม่มีในคลังเนื้อเพลง แต่เจ้าของคลิปใส่ซับไว้
     if (own) return res.json({ ...own, found: true, aligned: 'captions', pending: false });
     return res.json({ ...(sheets[0] || { lines: [] }), found: sheets.length > 0, pending: !caps.done });
@@ -197,8 +199,8 @@ app.get('/api/lyrics', async (req, res) => {
 });
 
 // ---------- ซับ (CC) ของคลิป: ใช้บอกเวลาคำร้อง และใช้เป็นเนื้อร้องเมื่อคลังเนื้อเพลงไม่มีเพลงนี้ ----------
-function songLanguage(synced, title) {
-  const lines = synced.length ? synced[0].lines.map(l => l.text).filter(Boolean) : [String(title || '')];
+function songLanguage(sheets, title) {
+  const lines = sheets.length ? sheets[0].lines.map(l => l.text).filter(Boolean) : [String(title || '')];
   const n = {};
   for (const l of lines) { const k = scriptOf(l); if (k && k !== 'en') n[k] = (n[k] || 0) + 1; }
   const [lang, count] = Object.entries(n).sort((a, b) => b[1] - a[1])[0] || ['en', lines.length];
@@ -500,7 +502,7 @@ function prefetch() {
     if (!s || !wantsAI(s) || prefetched.has(s.videoId)) continue;
     prefetched.add(s.videoId);
     downloadAudio(s.videoId).then(scheduleAI, () => noAudio.add(s.videoId));
-    if (!KARAOKE_CLIP.test(s.title)) findSheets(s.title, s.author, s.seconds).then(l => captionsFor(s.videoId, songLanguage(l.filter(x => x.synced), s.title))).catch(() => {});
+    if (!KARAOKE_CLIP.test(s.title)) findSheets(s.title, s.author, s.seconds).then(l => captionsFor(s.videoId, songLanguage(l, s.title))).catch(() => {});
   }
   scheduleAI();
 }
