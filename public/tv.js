@@ -229,16 +229,33 @@ async function loadLyrics() {
   $('lyCur').textContent = ''; $('lyHl').textContent = ''; $('lyNext').textContent = '';
   if (!c) { $('lyInfo').classList.add('hidden'); return; }
   $('lyInfo').textContent = '🔎 กำลังหาเนื้อร้อง...'; $('lyInfo').classList.remove('hidden');
-  const qs = new URLSearchParams({ title: c.title, author: c.author || '', seconds: c.seconds || 0 });
+  const qs = new URLSearchParams({ id: c.videoId, title: c.title, author: c.author || '', seconds: c.seconds || 0 });
   if (S.lyricsQuery) qs.set('q', S.lyricsQuery);
   try {
     const r = await fetch('/api/lyrics?' + qs).then(r => r.json());
     if (lyricsKey !== key) return;
-    lyrics = r;
-    $('lyInfo').textContent = r.mismatch && r.synced ? '⏱ เวลาคำร้องไม่ตรงกับคลิปนี้ จึงไม่ซ้อนคำร้อง (ค้นเองได้ที่รีโมท > ควบคุม)' : r.found
-      ? (r.synced ? `🎵 คำร้อง: ${r.trackName} - ${r.artistName}` : `📝 พบเนื้อร้องแต่ไม่มีเวลาซิงค์: ${r.trackName}`)
-      : '🙈 ไม่พบเนื้อร้องซิงค์ (ค้นเองได้ที่รีโมท > ควบคุม)';
+    if (r.pending) refreshLyrics(key, qs);
+    showLyrics(r);
   } catch { if (lyricsKey === key) $('lyInfo').textContent = '⚠️ โหลดเนื้อร้องไม่ได้'; }
+}
+/* เซิร์ฟเวอร์กำลังฟังเสียงนักร้องเพื่อปรับเวลาคำร้อง ถามซ้ำจนกว่าจะเสร็จ */
+async function refreshLyrics(key, qs) {
+  let r = { pending: true };
+  while (r.pending) {
+    await new Promise(ok => setTimeout(ok, 3000));
+    if (lyricsKey !== key) return;
+    try { r = await fetch('/api/lyrics?' + qs).then(r => r.json()); } catch { continue; }
+    if (lyricsKey !== key) return;
+    showLyrics(r);
+  }
+}
+function showLyrics(r) {
+  lyrics = r;
+  $('lyInfo').textContent = !r.found ? '🙈 ไม่พบเนื้อร้องซิงค์ (ค้นเองได้ที่รีโมท > ควบคุม)'
+    : !r.synced ? `📝 พบเนื้อร้องแต่ไม่มีเวลาซิงค์: ${r.trackName}`
+    : r.mismatch && r.pending ? '⏳ กำลังปรับเวลาคำร้องให้ตรงกับคลิปนี้...'
+    : r.mismatch ? '⏱ เวลาคำร้องไม่ตรงกับคลิปนี้ จึงไม่ซ้อนคำร้อง (ค้นเองได้ที่รีโมท > ควบคุม)'
+    : `🎵 คำร้อง: ${r.trackName} - ${r.artistName}${r.aligned ? ' · ปรับเวลาตามเสียงร้องแล้ว' : ''}`;
 }
 function renderLyrics() {
   requestAnimationFrame(renderLyrics);

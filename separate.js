@@ -1,5 +1,6 @@
 // ตัวแยกเสียงนักร้องด้วย AI (รันเป็นโปรเซสแยกจาก server.js จะได้ไม่ทำให้รีโมทค้าง)
 // โมเดล UVR-MDX-NET ทำนาย "เสียงร้อง" แล้วลบออกจากเพลงเดิม เหลือเป็นดนตรี
+// ระหว่างทางส่งความดังของเสียงร้องกลับไปด้วย ให้ server.js จับเวลาคำร้องให้ตรงกับที่นักร้องร้องจริง
 // ทำทีละท่อน 5 วินาที เริ่มจากท่อนที่กำลังเล่น จึงเริ่มฟังได้โดยไม่ต้องรอทั้งเพลง
 const fs = require('fs');
 const os = require('os');
@@ -12,6 +13,7 @@ const SEG = HOP * (FRAMES - 1);          // ความยาวที่โม
 const STEP = RATE * 5;                   // ความยาวจริงของแต่ละท่อน
 const FADE = 2205;                       // ท่อนที่ติดกันซ้อนกันข้างละ 50 ms แบบค่อยๆ เบา/ดัง กันเสียงสะดุดตรงรอยต่อ
 const MARGIN = (SEG - STEP) / 2;         // บริบทหน้า-หลังที่ให้โมเดลฟังเพิ่ม แล้วตัดทิ้ง
+const ENV = RATE / 50;                   // ความดังเสียงร้อง 50 ค่าต่อวินาที (ต้องตรงกับ sync.js)
 const CHUNK = STEP + 2 * FADE;           // จำนวนตัวอย่างที่เขียนลงไฟล์ต่อท่อน (stereo int16)
 
 try { os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}   // ให้วิดีโอลื่นมาก่อน
@@ -111,6 +113,13 @@ async function processChunk(job, c) {
     out.writeInt16LE(clip((L[s] - vl[s]) * g), i * 4); out.writeInt16LE(clip((R[s] - vr[s]) * g), i * 4 + 2);
   }
   fs.writeSync(job.fd, out, 0, out.length, c * CHUNK * 4);
+  const env = [];
+  for (let s = MARGIN; s < MARGIN + STEP; s += ENV) {
+    let e = 0;
+    for (let i = s; i < s + ENV; i++) e += (vl[i] + vr[i]) ** 2;
+    env.push(Math.round(Math.sqrt(e / ENV / 4) * 32768));
+  }
+  return env;
 }
 let jobs = [];           // เรียงตามความสำคัญ ตัวแรกคือเพลงที่กำลังเล่น
 let running = false;
@@ -146,7 +155,7 @@ async function loop() {
         continue;                        // ลำดับงานอาจเปลี่ยนระหว่างถอดรหัส
       }
       const c = nextChunk(job), t0 = Date.now();
-      if (c >= 0) { await processChunk(job, c); job.done[c] = 1; process.send({ id: job.id, chunk: c, ms: Date.now() - t0 }); }
+      if (c >= 0) { const env = await processChunk(job, c); job.done[c] = 1; process.send({ id: job.id, chunk: c, env, ms: Date.now() - t0 }); }
       if (nextChunk(job) < 0) {
         fs.closeSync(job.fd); fs.renameSync(job.out + '.part', job.out);
         jobs = jobs.filter(j => j !== job);
