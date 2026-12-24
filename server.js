@@ -12,6 +12,7 @@ const QRCode = require('qrcode');
 const yts = require('yt-search');
 const { align } = require('./sync');
 const { parseCaptions, syncToCaptions } = require('./captions');
+const { fixThai, tidy } = require('./thai');
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`\n⚠️ Node.js ${process.versions.node} เก่าเกินไป กรุณาติดตั้งเวอร์ชัน LTS ล่าสุดจาก https://nodejs.org\n`);
@@ -132,13 +133,14 @@ async function findSheets(title, author, seconds, customQuery) {
   if (!list.length) list = (await Promise.all([...new Set(queries)].map(search))).flat().filter(x => sameSong(x.trackName, title, x.artistName));
   if (!custom) list = originalOnly(list, title);
   const seen = new Set();
-  const sheets = list.filter(x => (x.syncedLyrics || x.plainLyrics) && !seen.has(x.syncedLyrics || x.id) && seen.add(x.syncedLyrics || x.id))
+  let sheets = list.filter(x => (x.syncedLyrics || x.plainLyrics) && !seen.has(x.syncedLyrics || x.id) && seen.add(x.syncedLyrics || x.id))
     .sort((a, b) => score(b) - score(a)).slice(0, 8).map(x => ({
       synced: !!x.syncedLyrics, trackName: x.trackName, artistName: x.artistName,
       // ความยาวต่างจากคลิปมาก แปลว่าคลิปมีช่วงนำหรือตัดต่อ ถ้ายังไม่ได้ปรับเวลาจะไม่ตรง (ถ้าค้นเองให้เชื่อคนค้น)
       mismatch: !custom && !!seconds && !!x.duration && Math.abs(x.duration - seconds) > 8,
-      lines: x.syncedLyrics ? parseLrc(x.syncedLyrics) : String(x.plainLyrics).split('\n').map(text => ({ time: null, text: withoutTranslation(text.replace(/\[[^\]]*\]/g, '')) })),
+      ...fixThai(x.syncedLyrics ? parseLrc(x.syncedLyrics) : String(x.plainLyrics).split('\n').map(text => ({ time: null, text: withoutTranslation(text.replace(/\[[^\]]*\]/g, '')) }))),
     }));
+  if (sheets.some(s => s.synced && !s.broken)) sheets = sheets.filter(s => !s.broken);
   if (!failed) sheetCache.set(key, sheets);
   return sheets;
 }
@@ -181,10 +183,12 @@ app.get('/api/lyrics', async (req, res) => {
   const sheets = await findSheets(title, author, Number(req.query.seconds) || 0, q);
   let synced = sheets.filter(s => s.synced);
   const caps = VALID_ID.test(id) && !KARAOKE_CLIP.test(title) ? captionsFor(id, songLanguage(sheets, title)) : { done: true, tracks: [] };
+  // ไม่มีในคลังเนื้อเพลง หรือที่มีอยู่เสีย แต่เจ้าของคลิปใส่ซับไว้: ใช้ซับเป็นเนื้อร้อง
+  const own = !q && (!synced.length || synced[0].broken) && caps.done && captionSheet(caps, title);
+  if (own && synced.length) return res.json({ ...own, found: true, aligned: 'captions', pending: false });
   if (!synced.length) {
     const placed = sheets.length && caps.tracks.length ? syncToText(caps, sheets) : null;   // มีเนื้อร้องแต่ไม่มีเวลา ใช้เวลาจากซับ
     if (placed) return res.json({ ...placed, synced: true, found: true, mismatch: false, pending: false });
-    const own = !q && caps.done && captionSheet(caps, title);          // ไม่มีในคลังเนื้อเพลง แต่เจ้าของคลิปใส่ซับไว้
     if (own) return res.json({ ...own, found: true, aligned: 'captions', pending: false });
     return res.json({ ...(sheets[0] || { lines: [] }), found: sheets.length > 0, pending: !caps.done });
   }
@@ -227,7 +231,7 @@ async function fetchCaptions(id, lang, c) {
     c.own = !auto && c.tracks.length > 0;
     return c.tracks.length > 0;
   };
-  if (read(false) || read(true)) return;                  // เคยโหลดไว้แล้ว
+  if (read(false) || read(true)) { c.done = true; return; }   // เคยโหลดไว้แล้ว
   await Promise.resolve(downloads.get(id)).catch(() => {});   // ให้เสียงเพลงได้โหลดก่อน
   const bin = await ensureYtdlp();
   // ซับที่เจ้าของคลิปใส่เองก่อน ถ้าไม่มีจึงใช้ซับที่ YouTube ฟังเอง (-orig = ภาษาที่ร้องจริง ไม่ใช่คำแปลอัตโนมัติ)
@@ -249,7 +253,7 @@ function captionSheet(caps, title) {
   if (!caps.own || songLanguage([], title) === 'en') return null;    // ชื่อคลิปเป็นอังกฤษบอกไม่ได้ว่าซับเป็นคำร้องหรือคำแปล
   const lines = [];
   for (const c of caps.tracks[0]) {
-    const text = withoutTranslation(c.text);
+    const text = tidy(withoutTranslation(c.text));
     if (!text || /^\(.*\)$/.test(text)) continue;
     const last = lines.at(-1);
     if (last && c.time - last.end > 4) lines.push({ time: last.end, text: '' });   // ช่วงดนตรี
