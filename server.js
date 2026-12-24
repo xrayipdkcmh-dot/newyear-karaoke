@@ -11,6 +11,7 @@ const { Server } = require('socket.io');
 const QRCode = require('qrcode');
 const yts = require('yt-search');
 const { align } = require('./sync');
+const { parseCaptions, syncToCaptions } = require('./captions');
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`\n⚠️ Node.js ${process.versions.node} เก่าเกินไป กรุณาติดตั้งเวอร์ชัน LTS ล่าสุดจาก https://nodejs.org\n`);
@@ -93,8 +94,10 @@ async function fetchJson(url) {
 }
 // ชื่อเพลงที่เจอต้องอยู่ในชื่อคลิปจริง ไม่งั้นจะได้คำร้องของเพลงอื่น
 const norm = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
-function sameSong(trackName, title) {
-  const clip = norm(title);
+function sameSong(trackName, title, artistName) {
+  let clip = norm(title);
+  // ชื่อเพลงที่ซ้ำกับชื่อศิลปิน (เช่นเพลง "INK" ของ Ink Waruntorn) ต้องมีอยู่นอกชื่อศิลปินด้วย ไม่งั้นตรงกับทุกเพลงของเขา
+  if (norm(artistName) && norm(artistName).includes(norm(trackName))) clip = clip.replace(norm(artistName), ' ');
   const names = [trackName, cleanTitle(trackName), ...[...String(trackName || '').matchAll(/\(([^)]+)\)/g)].map(m => m[1])];
   return names.map(norm).some(n => n.length > 1 && clip.includes(n));
 }
@@ -126,7 +129,7 @@ async function findSheets(title, author, seconds, customQuery) {
     const top = [...list].sort((a, b) => !!b.syncedLyrics - !!a.syncedLyrics)[0];
     if (top) list = list.filter(x => norm(x.artistName) === norm(top.artistName) && sameSong(x.trackName, top.trackName));
   }
-  if (!list.length) list = (await Promise.all([...new Set(queries)].map(search))).flat().filter(x => sameSong(x.trackName, title));
+  if (!list.length) list = (await Promise.all([...new Set(queries)].map(search))).flat().filter(x => sameSong(x.trackName, title, x.artistName));
   if (!custom) list = originalOnly(list, title);
   const seen = new Set();
   const sheets = list.filter(x => (x.syncedLyrics || x.plainLyrics) && !seen.has(x.syncedLyrics || x.id) && seen.add(x.syncedLyrics || x.id))
@@ -176,13 +179,83 @@ function parseLrc(lrc) {
 app.get('/api/lyrics', async (req, res) => {
   const { id, title, author, q } = req.query;
   const sheets = await findSheets(title, author, Number(req.query.seconds) || 0, q);
-  if (!sheets.length) return res.json({ found: false, lines: [] });
-  const synced = sheets.filter(s => s.synced);
-  const j = synced.length && VALID_ID.test(id) ? aiJob(id) : null;
-  const fixed = j && syncToVoice(j, synced, q);
-  if (fixed) return res.json({ ...synced[fixed.index], lines: fixed.lines, found: true, aligned: true, mismatch: false, pending: voicePending(id) });
-  res.json({ ...sheets[0], found: true, pending: synced.length > 0 && voicePending(id) });
+  let synced = sheets.filter(s => s.synced);
+  const caps = VALID_ID.test(id) && !KARAOKE_CLIP.test(title) ? captionsFor(id, songLanguage(synced, title)) : { done: true, tracks: [] };
+  if (!synced.length) {
+    const own = !q && caps.done && captionSheet(caps, title);          // ไม่มีในคลังเนื้อเพลง แต่เจ้าของคลิปใส่ซับไว้
+    if (own) return res.json({ ...own, found: true, aligned: 'captions', pending: false });
+    return res.json({ ...(sheets[0] || { lines: [] }), found: sheets.length > 0, pending: !caps.done });
+  }
+  const byText = caps.tracks.length ? syncToText(caps, synced) : null;
+  const j = VALID_ID.test(id) ? aiJob(id) : null;
+  const pending = !caps.done || voicePending(id);
+  // มีซับ: ใช้เวลาจากซับ แล้วให้เสียงร้องช่วยปรับละเอียด ถ้าเสียงบอกต่างจากซับมากแปลว่าเสียงเดาผิด
+  const byVoice = j && syncToVoice(j, byText ? [byText] : synced, q);
+  const fixed = byVoice && (!byText || byVoice.shifts.every(x => Math.abs(x) <= 1)) ? { ...(byText || synced[byVoice.index]), lines: byVoice.lines, aligned: 'voice' } : byText;
+  if (fixed) return res.json({ ...fixed, found: true, mismatch: false, pending });
+  res.json({ ...sheets[0], found: true, pending });
 });
+
+// ---------- ซับ (CC) ของคลิป: ใช้บอกเวลาคำร้อง และใช้เป็นเนื้อร้องเมื่อคลังเนื้อเพลงไม่มีเพลงนี้ ----------
+function songLanguage(synced, title) {
+  const lines = synced.length ? synced[0].lines.map(l => l.text).filter(Boolean) : [String(title || '')];
+  const n = {};
+  for (const l of lines) { const k = scriptOf(l); if (k && k !== 'en') n[k] = (n[k] || 0) + 1; }
+  const [lang, count] = Object.entries(n).sort((a, b) => b[1] - a[1])[0] || ['en', lines.length];
+  return count >= lines.length * 0.2 ? lang : 'en';      // เพลงอังกฤษอาจมีคำภาษาอื่นแทรก
+}
+const CAPTION_CODES = { en: 'en,en-US,en-GB', zh: 'zh,zh-Hans,zh-Hant,zh-CN,zh-TW,zh-HK' };
+const captions = new Map();                               // videoId|ภาษา -> { done, tracks }
+function captionFiles(id) {
+  return fs.readdirSync(CACHE_DIR).filter(n => n.startsWith(id + '.') && n.endsWith('.json3'));
+}
+function captionsFor(id, lang) {
+  const key = id + '|' + lang;
+  if (!captions.has(key)) {
+    const c = { done: false, own: false, tracks: [] };
+    captions.set(key, c);
+    fetchCaptions(id, lang, c).catch(e => console.warn('โหลดซับไม่สำเร็จ', id, e.message)).finally(() => { c.done = true; });
+  }
+  return captions.get(key);
+}
+async function fetchCaptions(id, lang, c) {
+  const read = auto => {
+    c.tracks = captionFiles(id).filter(n => { const code = n.slice(12, -6); return code.split('-')[0] === lang && code.endsWith('-orig') === auto; })
+      .map(n => { try { return parseCaptions(JSON.parse(fs.readFileSync(path.join(CACHE_DIR, n), 'utf8'))); } catch { return []; } }).filter(t => t.length);
+    c.own = !auto && c.tracks.length > 0;
+    return c.tracks.length > 0;
+  };
+  if (read(false) || read(true)) return;                  // เคยโหลดไว้แล้ว
+  await Promise.resolve(downloads.get(id)).catch(() => {});   // ให้เสียงเพลงได้โหลดก่อน
+  const bin = await ensureYtdlp();
+  // ซับที่เจ้าของคลิปใส่เองก่อน ถ้าไม่มีจึงใช้ซับที่ YouTube ฟังเอง (-orig = ภาษาที่ร้องจริง ไม่ใช่คำแปลอัตโนมัติ)
+  for (const auto of [false, true]) {
+    await runYtdlp(bin, ['--js-runtimes', 'node:' + process.execPath, '--skip-download', '--no-playlist',
+      auto ? '--write-auto-subs' : '--write-subs', '--sub-langs', auto ? lang + '-orig' : CAPTION_CODES[lang] || lang, '--sub-format', 'json3',
+      '-o', path.join(CACHE_DIR, '%(id)s.%(ext)s'), `https://www.youtube.com/watch?v=${id}`]).catch(e => console.warn('โหลดซับไม่สำเร็จ', id, e.message));
+    if (read(auto)) return;
+  }
+}
+function syncToText(caps, synced) {
+  if (!caps.sync || caps.sync.sheets !== synced[0]) {
+    const r = syncToCaptions(synced.map(s => s.lines), caps.tracks);
+    caps.sync = { sheets: synced[0], result: r && { ...synced[r.index], lines: r.lines, aligned: 'captions' } };
+  }
+  return caps.sync.result;
+}
+function captionSheet(caps, title) {
+  if (!caps.own || songLanguage([], title) === 'en') return null;    // ชื่อคลิปเป็นอังกฤษบอกไม่ได้ว่าซับเป็นคำร้องหรือคำแปล
+  const lines = [];
+  for (const c of caps.tracks[0]) {
+    const text = withoutTranslation(c.text);
+    if (!text || /^\(.*\)$/.test(text)) continue;
+    const last = lines.at(-1);
+    if (last && c.time - last.end > 4) lines.push({ time: last.end, text: '' });   // ช่วงดนตรี
+    lines.push({ time: c.time, end: c.end, text });
+  }
+  if (lines.length < 8) return null;
+  return { synced: true, trackName: title, artistName: 'ซับของคลิป', mismatch: false, lines: lines.map(({ time, text }) => ({ time, text })) };
+}
 
 // ---------- ตัดเสียงนักร้อง: โหลดเสียงด้วย yt-dlp แล้วแยกเสียงด้วย AI (ถ้าใช้ AI ไม่ได้ เบราว์เซอร์ทำ center-cancel แทน) ----------
 function ytdlpName() {
@@ -427,6 +500,7 @@ function prefetch() {
     if (!s || !wantsAI(s) || prefetched.has(s.videoId)) continue;
     prefetched.add(s.videoId);
     downloadAudio(s.videoId).then(scheduleAI, () => noAudio.add(s.videoId));
+    if (!KARAOKE_CLIP.test(s.title)) findSheets(s.title, s.author, s.seconds).then(l => captionsFor(s.videoId, songLanguage(l.filter(x => x.synced), s.title))).catch(() => {});
   }
   scheduleAI();
 }

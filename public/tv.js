@@ -256,11 +256,12 @@ async function refreshLyrics(key, qs) {
 }
 function showLyrics(r) {
   lyrics = r;
-  $('lyInfo').textContent = !r.found ? '🙈 ไม่พบเนื้อร้องซิงค์ (ค้นเองได้ที่รีโมท > ควบคุม)'
+  $('lyInfo').textContent = !r.found && r.pending ? '🔎 กำลังหาเนื้อร้อง...'
+    : !r.found ? '🙈 ไม่พบเนื้อร้องซิงค์ (ค้นเองได้ที่รีโมท > ควบคุม)'
     : !r.synced ? `📝 พบเนื้อร้องแต่ไม่มีเวลาซิงค์: ${r.trackName}`
     : r.mismatch && r.pending ? '⏳ กำลังปรับเวลาคำร้องให้ตรงกับคลิปนี้...'
     : r.mismatch ? '⏱ เวลาคำร้องไม่ตรงกับคลิปนี้ จึงไม่ซ้อนคำร้อง (ค้นเองได้ที่รีโมท > ควบคุม)'
-    : `🎵 คำร้อง: ${r.trackName} - ${r.artistName}${r.aligned ? ' · ปรับเวลาตามเสียงร้องแล้ว' : ''}`;
+    : `🎵 คำร้อง: ${r.trackName} - ${r.artistName}${r.aligned === 'voice' ? ' · ปรับเวลาตามเสียงร้องแล้ว' : r.aligned ? ' · เวลาตามซับของคลิป' : ''}`;
 }
 function renderLyrics() {
   requestAnimationFrame(renderLyrics);
