@@ -17,6 +17,10 @@ fetch('/api/info').then(r => r.json()).then(info => {
 const tag = document.createElement('script');
 tag.src = 'https://www.youtube.com/iframe_api';
 document.head.appendChild(tag);
+// ปิดซับ (CC) ของ YouTube ไม่ให้ซ้อนกับคำร้องของแอป ไม่มีตัวเลือกให้ปิดตอนสร้าง player จึงต้องปิดทุกครั้งที่ขึ้นเพลง
+function hideCaptions() {
+  try { player.unloadModule('captions'); } catch { /* เพลงนี้ไม่มีซับ หรือ player ยังไม่พร้อม */ }
+}
 window.onYouTubeIframeAPIReady = () => {
   player = new YT.Player('player', {
     width: '100%', height: '100%',
@@ -25,8 +29,9 @@ window.onYouTubeIframeAPIReady = () => {
       onReady: () => { playerReady = true; if (started && S) applyState(); },
       onStateChange: e => {
         if (e.data === YT.PlayerState.ENDED && S && S.current) socket.emit('ended', S.current.id);
-        if (e.data === YT.PlayerState.PLAYING) applyVolume();
+        if (e.data === YT.PlayerState.PLAYING) { applyVolume(); hideCaptions(); }
       },
+      onApiChange: hideCaptions,                                  // ยิงเมื่อซับของเพลงใหม่โหลดเสร็จ
       onError: e => {
         const msg = (e.data === 101 || e.data === 150) ? 'เพลงนี้เจ้าของไม่อนุญาตให้เล่นนอก YouTube' : 'เล่นเพลงนี้ไม่ได้';
         toast(`⚠️ ${msg} ข้ามไปเพลงถัดไป`);
