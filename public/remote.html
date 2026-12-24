@@ -6,7 +6,9 @@
 <meta name="theme-color" content="#1d0f3a">
 <title>🎤 รีโมทคาราโอเกะ</title>
 <style>
-* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+/* manipulation: แตะรัวๆ แล้ว iPhone ไม่ซูมหน้าจอ (Safari ไม่สนใจ maximum-scale) แต่ยังใช้สองนิ้วซูมได้ */
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+button, nav { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 body { margin: 0; background: #12082a; color: #fff; font-family: "Kanit", "Prompt", "Sarabun", "Leelawadee UI", system-ui, sans-serif; font-size: 15px; padding-bottom: 76px; }
 header { position: sticky; top: 0; z-index: 3; background: linear-gradient(90deg, #3a1468, #1d0f3a); padding: 10px 14px; }
 .now { display: flex; gap: 10px; align-items: center; }
