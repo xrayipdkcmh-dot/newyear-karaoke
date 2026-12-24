@@ -64,9 +64,11 @@ input[type=range] { width: 100%; accent-color: #ffd23f; }
 .cheers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .cheers button { font-size: 30px; padding: 8px 0; background: rgba(255,255,255,.08); border: 0; border-radius: 12px; }
 #toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); background: #ffd23f; color: #1a0b2e; font-weight: 700; padding: 10px 18px; border-radius: 12px; opacity: 0; transition: opacity .3s; pointer-events: none; z-index: 9; max-width: 90%; text-align: center; }
-#nameDlg { position: fixed; inset: 0; background: rgba(8,3,20,.92); z-index: 10; display: flex; align-items: center; justify-content: center; padding: 24px; }
-#nameDlg .box { width: 100%; max-width: 360px; text-align: center; }
-#nameDlg h2 { font-size: 26px; margin: 0 0 6px; }
+#nameDlg, #codeDlg { position: fixed; inset: 0; background: rgba(8,3,20,.92); z-index: 10; display: flex; align-items: center; justify-content: center; padding: 24px; }
+#nameDlg .box, #codeDlg .box { width: 100%; max-width: 360px; text-align: center; }
+#nameDlg h2, #codeDlg h2 { font-size: 26px; margin: 0 0 6px; }
+#codeDlg { z-index: 11; background: #12082a; }
+#codeIn { text-align: center; font-size: 28px; letter-spacing: .3em; }
 .spin { text-align: center; padding: 30px; opacity: .7; }
 </style>
 </head>
@@ -144,6 +146,14 @@ input[type=range] { width: 100%; accent-color: #ffd23f; }
     <p style="opacity:.7">ใส่ชื่อเล่น จะขึ้นบนจอตอนถึงคิว</p>
     <input type="text" id="nameIn" maxlength="30" placeholder="ชื่อเล่น" required>
     <button class="btn pri" style="width:100%;margin-top:12px;padding:14px">เข้าปาร์ตี้ 🎉</button>
+  </form>
+</div>
+<div id="codeDlg" style="display:none">
+  <form class="box" id="codeForm">
+    <h2>🔑 รหัสเข้างาน</h2>
+    <p style="opacity:.8" id="codeMsg"></p>
+    <input type="text" id="codeIn" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="000000" aria-label="รหัสเข้างาน 6 หลัก">
+    <button class="btn pri" style="width:100%;margin-top:12px;padding:14px">เข้าร่วม</button>
   </form>
 </div>
 

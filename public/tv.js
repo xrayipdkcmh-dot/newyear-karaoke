@@ -8,10 +8,33 @@ let lastPlaying = null;
 let started = false;
 
 /* ---------- ข้อมูล QR ---------- */
-fetch('/api/info').then(r => r.json()).then(info => {
+let guest = { state: 'off' };   // ลิงก์ออนไลน์ให้แขกใช้เน็ตมือถือของตัวเอง
+async function loadInfo() {
+  const info = await fetch('/api/info').then(r => r.json()), was = guest.state;
+  guest = info.guest;
+  const on = guest.state === 'on';
   $('qrBig').src = $('qrSmall').src = info.qr;
-  $('urlBig').textContent = $('urlSmall').textContent = info.url;
-});
+  $('urlBig').textContent = $('urlSmall').textContent = on ? guest.url.replace('https://', '') : info.url;
+  for (const id of ['codeBig', 'codeSmall']) { $(id).classList.toggle('hidden', !on); $(id).innerHTML = on ? `รหัส <b>${esc(guest.code)}</b>` : ''; }
+  $('hintBig').textContent = on ? `ใช้เน็ตมือถือของตัวเองได้เลย ไม่ต้องต่อ Wi-Fi (สำรอง ถ้าอยู่ Wi-Fi เดียวกัน: ${info.url})` : 'มือถือต้องต่อ Wi-Fi วงเดียวกับคอมเครื่องนี้';
+  if (!started) {
+    $('guestBtn').classList.toggle('on', on);
+    $('guestBtn').setAttribute('aria-pressed', on || guest.state === 'starting');
+    $('guestBtn').textContent = { off: '📶 ให้แขกใช้เน็ตมือถือ: ปิดอยู่', starting: '⏳ กำลังเปิดลิงก์ออนไลน์... (กดเพื่อยกเลิก)', on: '📶 ให้แขกใช้เน็ตมือถือ: เปิดอยู่', failed: '📶 ลองเปิดลิงก์ออนไลน์อีกครั้ง' }[guest.state];
+    $('guestMsg').textContent = guest.error ? '⚠️ ' + guest.error : on ? 'แขกสแกน QR แล้วเข้าได้เลย' : 'เปิดแล้วรีโมทจะเข้าได้จากอินเทอร์เน็ตด้วยรหัสเข้างาน ถ้าใช้ Wi-Fi ของหน่วยงาน ควรถามฝ่ายไอทีก่อน';
+  } else if (was !== guest.state) {
+    if (on) toast('📶 แขกใช้เน็ตมือถือสแกน QR ได้แล้ว', 'guest');
+    else if (guest.state === 'failed') toast('⚠️ ' + guest.error, 'guest');
+  }
+}
+function toggleGuest() {
+  const on = guest.state === 'off' || guest.state === 'failed';
+  if (started) toast(on ? '⏳ กำลังเปิดลิงก์ออนไลน์...' : '📶 ปิดลิงก์ออนไลน์แล้ว', 'guest');
+  fetch('/api/guest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) });
+}
+$('guestBtn').onclick = toggleGuest;
+socket.on('connect', loadInfo);
+socket.on('guest', loadInfo);
 
 /* ---------- YouTube player ---------- */
 const tag = document.createElement('script');
@@ -398,6 +421,7 @@ document.addEventListener('keydown', e => {
   else if (k === '-') socket.emit('musicLevel', -20);
   else if (k === 'q') document.body.classList.toggle('noside');
   else if (k === 'r') toggleDrawer();
+  else if (k === 'o') { if (guest.state !== 'on' || confirm('ปิดลิงก์ออนไลน์? แขกที่ใช้เน็ตมือถือจะหลุดทั้งหมด')) toggleGuest(); }
   else if (k === 'arrowup') socket.emit('volume', S.volume + 5);
   else if (k === 'arrowdown') socket.emit('volume', S.volume - 5);
 });

@@ -20,7 +20,8 @@
       <div>
         <div class="big">📱 สแกนเพื่อเลือกเพลง</div>
         <div class="url" id="urlBig"></div>
-        <div class="hint">มือถือต้องต่อ Wi-Fi วงเดียวกับคอมเครื่องนี้</div>
+        <div class="code hidden" id="codeBig"></div>
+        <div class="hint" id="hintBig"></div>
       </div>
     </div>
   </div>
@@ -43,11 +44,11 @@
 <aside id="side">
   <div class="qr-card">
     <img id="qrSmall" alt="QR">
-    <div class="qr-text">สแกนเลือกเพลง<br><small id="urlSmall"></small></div>
+    <div class="qr-text">สแกนเลือกเพลง<br><small id="urlSmall"></small><div class="code hidden" id="codeSmall"></div></div>
   </div>
   <h3>คิวถัดไป <span id="qCount"></span></h3>
   <ol id="queue"></ol>
-  <div class="keys">⌨️ Space หยุด/เล่น · N ข้าม · V ตัดเสียงร้อง · +/− เสียงดนตรี · L คำร้อง · Q ซ่อนแถบ · R รีโมท</div>
+  <div class="keys">⌨️ Space หยุด/เล่น · N ข้าม · V ตัดเสียงร้อง · +/− เสียงดนตรี · L คำร้อง · Q ซ่อนแถบ · R รีโมท · O ลิงก์ออนไลน์</div>
 </aside>
 
 <button id="remoteBtn" title="เปิดรีโมทบนคอม (R)">🎛️</button>
@@ -61,6 +62,8 @@
     <div class="ny-title-wrap"><span class="emo">🎆</span> <span class="ny-title small">คาราโอเกะปีใหม่</span> <span class="emo">🎆</span></div>
     <button id="startBtn">▶ เริ่มปาร์ตี้</button>
     <p>กดหนึ่งครั้งเพื่อให้เบราว์เซอร์อนุญาตเล่นเสียง แล้วกด F11 เพื่อเต็มจอ</p>
+    <button id="guestBtn" aria-pressed="false"></button>
+    <p id="guestMsg"></p>
   </div>
 </div>
 

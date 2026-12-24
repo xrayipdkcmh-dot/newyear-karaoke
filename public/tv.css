@@ -26,6 +26,11 @@ body.has-song #idle { display: none; }
 .idle-qr .url { font-size: 1.4vw; color: #ffd86b; margin-top: .6vw; text-align: left; word-break: break-all; }
 .idle-qr .hint { font-size: 1.05vw; opacity: .7; margin-top: .6vw; text-align: left; }
 
+.code { font-weight: 700; color: #fff; }
+.code b { color: #ffd23f; letter-spacing: .12em; }
+.idle-qr .code { font-size: 1.8vw; margin-top: .6vw; text-align: left; }
+.qr-text .code { font-size: 14px; margin-top: 4px; }
+
 /* ---------- คำร้อง ---------- */
 #lyrics { position: absolute; left: 3%; right: 3%; bottom: 7%; text-align: center; pointer-events: none; }
 #lyrics .line { font-weight: 800; line-height: 1.25; padding: .1em .4em; }
@@ -88,3 +93,7 @@ body.noside #side { transform: translateX(100%); }
 #startBtn { font: inherit; font-size: 36px; font-weight: 800; padding: 18px 54px; border-radius: 99px; border: 0; cursor: pointer; margin: 28px 0 12px;
   background: linear-gradient(90deg, #ff6fb5, #ffd23f); color: #1a0b2e; box-shadow: 0 0 40px rgba(255,111,181,.5); }
 .start-box p { opacity: .75; }
+#guestBtn { display: block; margin: 14px auto 4px; font: inherit; font-size: 18px; padding: 10px 24px; border-radius: 99px; cursor: pointer; color: #fff;
+  background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.3); }
+#guestBtn.on { background: #1f7a4d; border-color: #6fe0a6; }
+#guestMsg { max-width: 640px; margin: 4px auto 12px; min-height: 1.5em; }

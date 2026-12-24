@@ -13,6 +13,7 @@ const yts = require('yt-search');
 const { align } = require('./sync');
 const { parseCaptions, syncToCaptions } = require('./captions');
 const { fixThai, tidy } = require('./thai');
+const { createGuestLink } = require('./guest');
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`\n⚠️ Node.js ${process.versions.node} เก่าเกินไป กรุณาติดตั้งเวอร์ชัน LTS ล่าสุดจาก https://nodejs.org\n`);
@@ -56,15 +57,26 @@ function remoteUrl() {
   const host = process.env.PUBLIC_HOST || (lanAddresses()[0] || { address: 'localhost' }).address;
   return `http://${host}:${PORT}/remote`;
 }
+const isThisPC = req => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
 app.get('/api/info', async (req, res) => {
-  const url = remoteUrl();
-  const qr = await QRCode.toDataURL(url, { margin: 1, width: 512, color: { dark: '#1a0b2e', light: '#ffffff' } });
-  res.json({ url, qr, addresses: lanAddresses(), vocalCutAvailable: !!ytdlpPath() || canAutoInstall() });
+  const url = remoteUrl(), guest = isThisPC(req) ? link.info() : { state: 'off' };   // รหัสเข้างานขึ้นเฉพาะจอหลักบนคอมเครื่องนี้
+  const qr = await QRCode.toDataURL(guest.entry || url, { margin: 1, width: 512, color: { dark: '#1a0b2e', light: '#ffffff' } });
+  res.json({ url, qr, guest: { state: guest.state, url: guest.url, code: guest.code, error: guest.error }, addresses: lanAddresses(), vocalCutAvailable: !!ytdlpPath() || canAutoInstall() });
+});
+// เปิด/ปิดลิงก์ออนไลน์ได้จากคอมเครื่องนี้เท่านั้น จำไว้ใช้รอบหน้าด้วย
+const SETTINGS = path.join(CACHE_DIR, 'settings.json');
+const readSettings = () => { try { return JSON.parse(fs.readFileSync(SETTINGS, 'utf8')); } catch { return {}; } };
+app.post('/api/guest', (req, res) => {
+  if (!isThisPC(req) || !req.is('json') || typeof (req.body || {}).on !== 'boolean') return res.status(403).end();
+  fs.writeFileSync(SETTINGS, JSON.stringify({ ...readSettings(), guestLink: req.body.on }));
+  if (req.body.on) link.open(); else link.close();
+  res.json({ ok: true });
 });
 
 // ---------- ค้นหาเพลงจาก YouTube ----------
-app.get('/api/search', async (req, res) => {
-  let q = String(req.query.q || '').trim();
+app.get('/api/search', search);
+async function search(req, res) {
+  let q = String(req.query.q || '').trim().slice(0, 120);
   if (!q) return res.json([]);
   if (req.query.karaoke === '1' && !/karaoke|คาราโอเกะ/i.test(q)) q += ' คาราโอเกะ karaoke';
   try {
@@ -77,7 +89,7 @@ app.get('/api/search', async (req, res) => {
     console.error('search error', e.message);
     res.status(500).json({ error: 'ค้นหาไม่สำเร็จ ลองใหม่อีกครั้ง' });
   }
-});
+}
 
 // ---------- เนื้อร้องซิงค์ (LRCLIB) ----------
 function cleanTitle(t) {
@@ -362,7 +374,7 @@ const FFMPEG_SHA = {
 };
 async function fetchChecked(url, sha, dest, gz) {
   if (fs.existsSync(dest)) return dest;
-  console.log('กำลังดาวน์โหลดส่วนตัดเสียงร้อง AI (ครั้งแรกครั้งเดียว)...', path.basename(dest));
+  console.log('กำลังดาวน์โหลดส่วนประกอบ (ครั้งแรกครั้งเดียว)...', path.basename(dest));
   const r = await fetch(url);
   if (!r.ok) throw new Error('ดาวน์โหลดไม่สำเร็จ HTTP ' + r.status);
   let buf = Buffer.from(await r.arrayBuffer());
@@ -498,7 +510,8 @@ const state = {
   history: [],
 };
 function publicState() { return { ...state, history: state.history.slice(0, 15) }; }
-function broadcast() { io.emit('state', publicState()); prefetch(); }
+const toAll = (ev, data) => { io.emit(ev, data); link.emit(ev, data); };   // ทั้งเครื่องใน Wi-Fi และแขกที่เข้าทางลิงก์ออนไลน์
+function broadcast() { toAll('state', publicState()); prefetch(); }
 // เตรียมเสียงเพลงปัจจุบันและเพลงถัดไปล่วงหน้า เพื่อตัดเสียงร้องหรือปรับเวลาคำร้อง (ลองเพลงละครั้ง ไม่วนซ้ำเมื่อพลาด)
 const prefetched = new Set(), noAudio = new Set();
 function prefetch() {
@@ -517,17 +530,19 @@ function playNextFromQueue() {
   state.lyricsOffset = 0;
   state.lyricsQuery = null;
   broadcast();
-  if (state.current) io.emit('toast', `🎤 ถึงคิว ${state.current.singer}: ${state.current.title}`);
+  if (state.current) toAll('toast', `🎤 ถึงคิว ${state.current.singer}: ${state.current.title}`);
 }
+const MAX_QUEUE = 100;
 function clampStr(s, n) { return String(s || '').slice(0, n); }
 
-io.on('connection', socket => {
+function onSocket(socket, guest) {
   // ข้อมูลผิดรูปแบบจากเครื่องใดเครื่องหนึ่งต้องไม่ทำให้ทั้งปาร์ตี้ล่ม
   const on = (ev, fn) => socket.on(ev, data => { try { fn(data); } catch (e) { console.warn('คำสั่งผิดรูปแบบ', ev, e.message); } });
   socket.emit('state', publicState());
 
   on('add', ({ song, singer, playNext } = {}) => {
     if (!song || !VALID_ID.test(song.videoId)) return;
+    if (state.queue.length >= MAX_QUEUE) return socket.emit('toast', 'คิวเต็มแล้ว รอให้ร้องไปก่อนสักสองสามเพลงนะ');
     const item = {
       id: nextId++, videoId: song.videoId, title: clampStr(song.title, 200), author: clampStr(song.author, 100),
       duration: clampStr(song.duration, 12), seconds: Number(song.seconds) || 0,
@@ -547,7 +562,7 @@ io.on('connection', socket => {
     broadcast();
   });
   on('skip', () => playNextFromQueue());
-  on('ended', currentId => { if (state.current && state.current.id === currentId) playNextFromQueue(); });
+  if (!guest) on('ended', currentId => { if (state.current && state.current.id === currentId) playNextFromQueue(); });
   on('replay', () => { if (!state.current) return; state.playing = true; broadcast(); io.emit('command', { type: 'seek', to: 0 }); });
   on('playpause', () => { if (state.current) { state.playing = !state.playing; broadcast(); } });
   on('volume', v => { state.volume = Math.max(0, Math.min(100, Number(v) || 0)); broadcast(); });
@@ -563,6 +578,12 @@ io.on('connection', socket => {
     const ok = ['🎉', '👏', '❤️', '🔥', '🥳', '🎆', '😂', '🍻'];
     if (ok.includes(emoji)) io.emit('cheer', { emoji, from: clampStr(from, 30) });
   });
+}
+io.on('connection', socket => onSocket(socket, false));
+const link = createGuestLink({
+  publicDir: path.join(ROOT, 'public'), binDir: BIN_DIR, fetchChecked, search,
+  onSocket: socket => onSocket(socket, true),
+  onChange: () => io.emit('guest'),                  // จอหลักมาอ่าน QR ใหม่จาก /api/info
 });
 
 server.on('error', e => {
@@ -573,6 +594,7 @@ server.on('error', e => {
 for (const n of fs.readdirSync(CACHE_DIR)) if (n.endsWith('.ai.pcm.part')) { try { fs.unlinkSync(path.join(CACHE_DIR, n)); } catch {} }   // งานค้างจากรอบก่อน
 server.listen(PORT, '0.0.0.0', () => {
   setupAI();
+  if (readSettings().guestLink) link.open();
   const url = remoteUrl();
   console.log('\n🎆 ปาร์ตี้คาราโอเกะปีใหม่ พร้อมแล้ว!');
   console.log(`   จอทีวี/คอม:  http://localhost:${PORT}/tv`);

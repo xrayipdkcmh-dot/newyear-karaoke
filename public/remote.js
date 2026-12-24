@@ -1,5 +1,8 @@
 /* รีโมทมือถือ: ค้นหา/เพิ่ม/ลบ/เรียง/ข้ามเพลง ใช้ได้พร้อมกันหลายเครื่อง */
-const socket = io();
+// เข้าทางลิงก์ออนไลน์ต้องมีรหัส: อยู่ใน QR (#k=...) หรือพิมพ์รหัส 6 หลักจากบนจอ ส่วนทาง Wi-Fi เดียวกันไม่ถามรหัส
+let entryKey = new URLSearchParams(location.hash.slice(1)).get('k') || localStorage.getItem('karaokeKey') || '';
+if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+const socket = io({ auth: cb => cb({ key: entryKey }) });
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let S = null, results = [];
@@ -37,7 +40,7 @@ async function search() {
   $('q').blur();
   $('results').innerHTML = '<div class="spin">⏳ กำลังค้นหา...</div>';
   try {
-    const r = await fetch(`/api/search?karaoke=${$('karaokeOnly').checked ? 1 : 0}&q=${encodeURIComponent(q)}`).then(r => r.json());
+    const r = await fetch(`/api/search?karaoke=${$('karaokeOnly').checked ? 1 : 0}&q=${encodeURIComponent(q)}`, { headers: { 'x-karaoke-key': entryKey } }).then(r => r.json());
     if (r.error) throw new Error(r.error);
     results = r;
     $('results').innerHTML = r.length ? r.map((v, i) => `
@@ -114,4 +117,24 @@ $('cheerBtns').onclick = e => { if (e.target.tagName === 'BUTTON') socket.emit('
 function toast(m) { const t = $('toast'); t.textContent = m; t.style.opacity = 1; clearTimeout(t._h); t._h = setTimeout(() => t.style.opacity = 0, 2200); }
 socket.on('state', st => { S = st; render(); });
 socket.on('toast', m => { if (!/ถึงคิว/.test(m) || (S && S.current && S.current.singer === myName)) toast(m); });
-socket.on('disconnect', () => toast('⚠️ หลุดการเชื่อมต่อ กำลังต่อใหม่...'));
+/* ---------- รหัสเข้างาน (เฉพาะลิงก์ออนไลน์) ---------- */
+const CODE_MSG = { need: 'ดูรหัส 6 หลักบนจอใหญ่ หรือสแกน QR บนจอ', wrong: 'รหัสไม่ถูกต้อง ดูรหัสบนจอใหญ่อีกครั้ง', locked: 'ใส่ผิดหลายครั้งเกินไป รอ 10 นาที หรือสแกน QR บนจอแทน', full: 'ตอนนี้มีคนใช้เต็มแล้ว ลองใหม่อีกสักครู่' };
+socket.on('connect_error', e => {
+  const why = /^code:(\w+)/.exec(e.message);
+  if (!why) return;
+  if (why[1] === 'wrong') { entryKey = ''; localStorage.removeItem('karaokeKey'); }
+  $('codeMsg').textContent = CODE_MSG[why[1]] || CODE_MSG.need;
+  $('codeDlg').style.display = 'flex';
+});
+$('codeForm').onsubmit = e => {
+  e.preventDefault();
+  entryKey = $('codeIn').value.replace(/\D/g, '');
+  if (entryKey.length !== 6) { $('codeMsg').textContent = 'รหัสมี 6 หลัก'; return; }
+  socket.connect();
+};
+socket.on('key', k => { entryKey = k; localStorage.setItem('karaokeKey', k); });
+socket.on('connect', () => { $('codeDlg').style.display = 'none'; });
+socket.on('disconnect', why => {
+  toast('⚠️ หลุดการเชื่อมต่อ กำลังต่อใหม่...');
+  if (why === 'io server disconnect') setTimeout(() => socket.connect(), 3000);
+});
