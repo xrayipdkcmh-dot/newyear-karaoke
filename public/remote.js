@@ -4,125 +4,228 @@ let entryKey = new URLSearchParams(location.hash.slice(1)).get('k') || localStor
 if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 const socket = io({ auth: cb => cb({ key: entryKey }) });
 const $ = id => document.getElementById(id);
+const all = sel => document.querySelectorAll(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const icon = (id, fill) => `<svg class="i${fill ? ' f' : ''}"><use href="#${id}"/></svg>`;
 let S = null, results = [];
 const isPC = new URLSearchParams(location.search).has('pc');
 let myName = localStorage.getItem('karaokeName') || (isPC ? 'คอมหลัก' : '');
+const buzz = () => { try { navigator.vibrate && navigator.vibrate(8); } catch {} };   // สั่นเบาๆ (Android)
 
 /* ---------- ชื่อคนร้อง ---------- */
+function showName() { $('myName').textContent = myName; $('avatar').textContent = [...myName.replace(/^[เแโใไ]/, '')][0] || '?'; }
 function askName() { $('nameIn').value = myName; $('nameDlg').style.display = 'flex'; setTimeout(() => $('nameIn').focus(), 50); }
 $('nameForm').onsubmit = e => {
   e.preventDefault();
-  myName = $('nameIn').value.trim().slice(0, 30);
-  if (!myName) return;
+  const name = $('nameIn').value.trim().slice(0, 30);
+  if (!name) return;
+  myName = name;
   localStorage.setItem('karaokeName', myName);
-  $('nameDlg').style.display = 'none'; $('myName').textContent = myName;
+  $('nameIn').blur(); $('nameDlg').style.display = 'none'; showName();
   if (S) render();
 };
-$('rename').onclick = e => { e.preventDefault(); askName(); };
-if (!myName) askName(); else $('myName').textContent = myName;
+$('me').onclick = askName;
+showName();
+if (!myName) askName();
 
 /* ---------- แท็บ ---------- */
-document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
-  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x === b));
-  document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === 'tab-' + b.dataset.tab));
-  scrollTo(0, 0);
-});
+const TITLES = { search: 'เลือกเพลง', queue: 'คิวเพลง', ctl: 'ควบคุม' };
+let tab = 'search', tint = '#333333';
+function go(t) {
+  if (t === tab) $('tab-' + t).scrollTo({ top: 0, behavior: 'smooth' });    // แตะแท็บเดิมซ้ำ = กลับขึ้นบนสุด
+  tab = t;
+  all('nav button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === t));
+  all('section').forEach(s => s.classList.toggle('on', s.id === 'tab-' + t));
+  $('title').textContent = TITLES[t];
+  document.body.classList.toggle('ctl', t === 'ctl');
+  $('tabColor').content = t === 'ctl' ? tint : '#121212';
+  showMini();
+}
+all('nav button').forEach(b => b.onclick = () => go(b.dataset.tab));
+
+/* ---------- แผ่นเมนู ---------- */
+let sheetActs = [], inHistory = false, skipPop = 0, sheetId = null;
+/* head: HTML ที่ escape แล้ว, acts: [{ icon, label, cls, run }]  id: รายการในคิวที่เมนูนี้พูดถึง */
+function openSheet(head, acts, id = null) {
+  sheetActs = [...acts, { label: 'ยกเลิก', cls: 'cancel' }]; sheetId = id;
+  $('sheetHead').innerHTML = head;
+  $('sheetActs').innerHTML = sheetActs.map((a, i) => `<button data-i="${i}" class="${a.cls || ''}">${a.icon ? icon(a.icon) : ''}${esc(a.label)}</button>`).join('');
+  $('sheet').style.transform = '';
+  document.body.classList.add('sheet');
+  $('toast').classList.remove('on');
+  if (!isPC && !inHistory) { history.pushState({ sheet: 1 }, ''); inHistory = true; }      // ปุ่มย้อนกลับของ Android ปิดเมนู ไม่ใช่ปิดหน้า
+}
+function closeSheet() {
+  document.body.classList.remove('sheet'); $('sheet').style.transform = ''; sheetId = null;
+  if (inHistory) { inHistory = false; skipPop++; history.back(); }
+}
+addEventListener('popstate', () => { if (skipPop) { skipPop--; return; } inHistory = false; document.body.classList.remove('sheet'); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && document.body.classList.contains('sheet')) closeSheet(); });
+$('shade').onclick = closeSheet;
+$('sheetActs').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const a = sheetActs[b.dataset.i];
+  if (a.keep) return a.run();                     // เปิดเมนูถัดไปต่อ
+  closeSheet(); buzz(); if (a.run) a.run();
+};
+{ // ปัดลงเพื่อปิด
+  let y0 = null, dy = 0;
+  $('sheet').addEventListener('touchstart', e => { y0 = e.touches[0].clientY; dy = 0; $('sheet').style.transition = 'none'; }, { passive: true });
+  $('sheet').addEventListener('touchmove', e => { dy = Math.max(0, e.touches[0].clientY - y0); $('sheet').style.transform = `translateY(${dy}px)`; }, { passive: true });
+  const end = () => { $('sheet').style.transition = ''; if (dy > 80) closeSheet(); else $('sheet').style.transform = ''; dy = 0; };
+  $('sheet').addEventListener('touchend', end); $('sheet').addEventListener('touchcancel', end);
+}
+const songHead = (s, sub) => `<div class="song"><img src="${esc(s.thumb)}" alt=""><div class="tx"><div class="t clamp">${esc(s.title)}</div><div class="m one">${esc(sub)}</div></div></div>`;
+function ask(title, text, label, run) { openSheet(`<h3>${esc(title)}</h3><p class="clamp">${esc(text)}</p>`, [{ label, cls: 'main red', run }]); }
 
 /* ---------- ค้นหา ---------- */
 const suggestions = ['เพลงปีใหม่', 'สวัสดีปีใหม่', 'ลูกทุ่ง ฮิต', 'เพลงสตริง 90', 'Bodyslam', 'Silly Fools', 'Potato', 'Getsunova', 'คาราบาว', 'ต่าย อรทัย', 'Ink Waruntorn', 'Happy New Year ABBA'];
+let karaokeOnly = 1, searchNo = 0;
 $('chips').innerHTML = suggestions.map(s => `<button type="button">${esc(s)}</button>`).join('');
 $('chips').onclick = e => { if (e.target.tagName === 'BUTTON') { $('q').value = e.target.textContent; search(); } };
 $('searchForm').onsubmit = e => { e.preventDefault(); search(); };
+$('q').oninput = () => { $('clearQ').hidden = !$('q').value; };
+$('clearQ').onclick = () => { searchNo++; $('q').value = ''; $('clearQ').hidden = true; $('results').innerHTML = ''; $('suggest').hidden = false; $('q').focus(); };
+$('seg').onclick = e => {
+  const b = e.target.closest('button'); if (!b || Number(b.dataset.k) === karaokeOnly) return;
+  karaokeOnly = Number(b.dataset.k);
+  all('#seg button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  if ($('q').value.trim() && $('suggest').hidden) search();
+};
 async function search() {
-  const q = $('q').value.trim();
+  const q = $('q').value.trim(), no = ++searchNo;
   if (!q) return;
-  $('q').blur();
-  $('results').innerHTML = '<div class="spin">⏳ กำลังค้นหา...</div>';
+  $('q').blur(); $('clearQ').hidden = false; $('suggest').hidden = true;
+  $('tab-search').scrollTop = 0;
+  $('results').innerHTML = '<div class="sk"><i></i><div><i></i><i></i></div></div>'.repeat(6);
   try {
-    const r = await fetch(`/api/search?karaoke=${$('karaokeOnly').checked ? 1 : 0}&q=${encodeURIComponent(q)}`, { headers: { 'x-karaoke-key': entryKey } }).then(r => r.json());
+    const r = await fetch(`/api/search?karaoke=${karaokeOnly}&q=${encodeURIComponent(q)}`, { headers: { 'x-karaoke-key': entryKey } }).then(r => r.json());
+    if (no !== searchNo) return;                  // มีการค้นใหม่กว่านี้แล้ว
     if (r.error) throw new Error(r.error);
     results = r;
     $('results').innerHTML = r.length ? r.map((v, i) => `
-      <div class="item"><img src="${esc(v.thumb)}" alt="" loading="lazy">
-        <div class="info"><div class="t">${esc(v.title)}</div><div class="m">${esc(v.author)} · ${esc(v.duration)}</div>
-          <div class="acts"><button class="btn sm pri" data-add="${i}">＋ เข้าคิว</button><button class="btn sm" data-next="${i}">⏫ ร้องถัดไป</button></div>
-        </div></div>`).join('') : '<div class="empty">ไม่พบเพลง ลองคำอื่นดูนะ</div>';
-  } catch (e) { $('results').innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`; }
+      <div class="song" data-song="${i}"><img src="${esc(v.thumb)}" alt="" loading="lazy">
+        <div class="tx"><div class="t clamp">${esc(v.title)}</div><div class="m one">${esc(v.duration)} · ${esc(v.author)}</div></div>
+        <button class="round add" data-add="${i}" aria-label="เพิ่มเข้าคิว ${esc(v.title)}"><span>${icon('plus')}</span></button></div>`).join('')
+      : `<div class="empty">${icon('search')}<b>ไม่พบเพลง</b>ลองพิมพ์ชื่อเพลงคู่กับชื่อศิลปิน</div>`;
+  } catch (e) { if (no === searchNo) $('results').innerHTML = `<div class="empty">${icon('search')}<b>ค้นหาไม่สำเร็จ</b>${esc(e instanceof TypeError || e instanceof SyntaxError ? 'เช็กอินเทอร์เน็ตแล้วลองอีกครั้ง' : e.message)}</div>`; }
+}
+function addSong(song, playNext, btn) {
+  if (!myName) return askName();
+  socket.emit('add', { song, singer: myName, playNext: !!playNext });
+  buzz();
+  if (btn) { btn.classList.add('done'); btn.firstElementChild.innerHTML = icon('check'); setTimeout(() => { btn.classList.remove('done'); btn.firstElementChild.innerHTML = icon('plus'); }, 1800); }
 }
 $('results').onclick = e => {
-  const b = e.target.closest('button'); if (!b) return;
-  const i = b.dataset.add ?? b.dataset.next; if (i === undefined) return;
-  if (!myName) return askName();
-  socket.emit('add', { song: results[i], singer: myName, playNext: b.dataset.next !== undefined });
-  b.textContent = '✓ เพิ่มแล้ว'; b.disabled = true;
+  const add = e.target.closest('[data-add]'), row = e.target.closest('[data-song]');
+  if (add) { if (!add.classList.contains('done')) addSong(results[add.dataset.add], false, add); return; }
+  if (!row) return;
+  const s = results[row.dataset.song], btn = row.querySelector('.add');
+  openSheet(songHead(s, `${s.duration || ''} · ${s.author || ''}`), [
+    { label: 'เพิ่มเข้าคิว', cls: 'main', run: () => addSong(s, false, btn) },
+    { icon: 'next', label: 'ร้องเป็นเพลงถัดไป', run: () => addSong(s, true, btn) },
+  ]);
 };
 
-/* ---------- คิว ---------- */
+/* ---------- แสดงผล ---------- */
+const EMPTY_QUEUE = `<div class="empty">${icon('mic')}<b>คิวว่างอยู่</b>เลือกเพลงแล้วขึ้นร้องได้เลย<br><button class="pill" data-go="search">เลือกเพลง</button></div>`;
+function showMini() { $('mini').hidden = !(S && S.current) || tab === 'ctl'; }
+/* สีพื้นของแถบเพลงและหน้าควบคุม เปลี่ยนไปตามเพลง */
+const TINTS = ['#5b3a72', '#7a3b2e', '#1f5670', '#2f6045', '#7a3557', '#3d4a8c', '#6b5420', '#285f63'];
+function setTint(c) {
+  tint = c ? TINTS[[...String(c.videoId)].reduce((n, x) => n + x.charCodeAt(0), 0) % TINTS.length] : '#333333';
+  document.body.style.setProperty('--tint', tint);
+  if (tab === 'ctl') $('tabColor').content = tint;
+}
+let volHeld = false;
+function setVol(v) { $('vol').value = v; $('vol').style.setProperty('--p', v + '%'); }
 function render() {
   const c = S.current;
-  $('now').innerHTML = c
-    ? `<img src="${esc(c.thumb)}" alt=""><div><div class="s">${S.playing ? '▶' : '⏸'} กำลังร้อง: ${esc(c.singer)}</div><div class="t">${esc(c.title)}</div></div>`
-    : '<div class="t">ยังไม่มีเพลง เลือกเพลงแรกเลย! 🎤</div>';
+  showMini(); setTint(c);
+  const playIcon = icon(S.playing ? 'pause' : 'play', true);
+  $('miniOpen').innerHTML = c ? `<img src="${esc(c.thumb)}" alt=""><div><div class="t one">${esc(c.title)}</div><div class="m one">${esc(c.singer)}</div></div>` : '';
+  $('miniPlay').innerHTML = $('bPlay').innerHTML = playIcon;
+  $('nowBig').innerHTML = c ? `<img src="${esc(c.thumb)}" alt=""><div class="t clamp">${esc(c.title)}</div><div class="m">${esc(c.singer)}</div>`
+    : `<div class="empty" style="padding:24px 16px">${icon('mic')}<b>ยังไม่มีเพลงเล่นอยู่</b><button class="pill" data-go="search">เลือกเพลง</button></div>`;
+  for (const id of ['bPlay', 'bReplay', 'bSkip']) $(id).disabled = !c;
   $('qBadge').textContent = S.queue.length || '';
-  const myCount = S.queue.findIndex(s => s.singer === myName);
-  $('queueList').innerHTML = (myCount >= 0 ? `<div class="card" style="margin:0 0 10px">⏳ เพลงของคุณอยู่ลำดับที่ ${myCount + 1}</div>` : '')
+  const mine = S.queue.findIndex(s => s.singer === myName);
+  $('queueList').innerHTML = (mine >= 0 ? `<div class="turn"><span>เพลงของคุณ</span><b>${mine ? 'อีก ' + mine + ' เพลง' : 'ถัดไป'}</b></div>` : '')
     + (S.queue.length ? S.queue.map((s, i) => `
-    <div class="item ${s.singer === myName ? 'mine' : ''}"><span class="num">${i + 1}</span><img src="${esc(s.thumb)}" alt="">
-      <div class="info"><div class="t">${esc(s.title)}</div><div class="m">🎤 ${esc(s.singer)} · ${esc(s.duration)}</div>
-        <div class="acts">
-          ${i > 0 ? `<button class="btn sm" data-mv="top" data-id="${s.id}">⏫ ถัดไป</button><button class="btn sm" data-mv="up" data-id="${s.id}">▲</button>` : ''}
-          ${i < S.queue.length - 1 ? `<button class="btn sm" data-mv="down" data-id="${s.id}">▼</button>` : ''}
-          <button class="btn sm danger" data-del="${s.id}">ลบ</button>
-        </div></div></div>`).join('') : '<div class="empty">คิวว่าง ไปเลือกเพลงกันเลย</div>');
-  $('history').innerHTML = S.history.length ? '<h4 style="color:#ffd23f;margin:20px 0 4px">🕘 ร้องไปแล้ว (แตะเพื่อขอซ้ำ)</h4>' + S.history.map((s, i) => `
-    <div class="item" style="opacity:.75"><img src="${esc(s.thumb)}" alt="" style="width:72px;height:40px"><div class="info"><div class="t">${esc(s.title)}</div><div class="m">🎤 ${esc(s.singer)}</div></div><button class="btn sm" data-again="${i}">＋</button></div>`).join('') : '';
+    <div class="song q ${s.singer === myName ? 'mine' : ''}" data-q="${s.id}"><span class="n">${i + 1}</span><img src="${esc(s.thumb)}" alt="">
+      <div class="tx"><div class="t clamp">${esc(s.title)}</div><div class="m one"><b>${esc(s.singer)}</b> · ${esc(s.duration)}</div></div>
+      <button class="round" aria-label="ตัวเลือกของ ${esc(s.title)}">${icon('more')}</button></div>`).join('') : EMPTY_QUEUE);
+  $('history').innerHTML = S.history.length ? '<h2>ร้องไปแล้ว</h2>' + S.history.map((s, i) => `
+    <div class="song"><img src="${esc(s.thumb)}" alt=""><div class="tx"><div class="t clamp">${esc(s.title)}</div><div class="m one">${esc(s.singer)}</div></div>
+      <button class="round add" data-again="${i}" aria-label="ร้องอีกครั้ง ${esc(s.title)}"><span>${icon('plus')}</span></button></div>`).join('') : '';
+  if (sheetId !== null && !S.queue.some(s => s.id === sheetId)) closeSheet();      // เพลงที่เปิดเมนูอยู่ถูกลบหรือร้องไปแล้ว
   // ควบคุม
-  $('vol').value = S.volume; $('volV').textContent = S.volume;
-  $('tVocal').classList.toggle('on', S.vocalCut);
+  if (!volHeld) setVol(S.volume);
+  $('tVocal').setAttribute('aria-checked', S.vocalCut);
   // คลิปคาราโอเกะมักไม่มีเสียงนักร้องมาแต่แรก ปิดปุ่มนี้แล้วจึงไม่มีเสียงร้องให้กลับมา
   const karaokeClip = !!c && /karaoke|คาราโอเกะ|instrumental|backing track/i.test(c.title);
   $('vocalHint').classList.toggle('warn', karaokeClip);
   $('vocalHint').textContent = karaokeClip
-    ? 'เพลงนี้เป็นคลิปคาราโอเกะ มักไม่มีเสียงนักร้องอยู่แล้ว ไม่ต้องเปิดปุ่มนี้ ถ้าอยากได้เสียงนักร้อง ให้เอาติ๊ก "ค้นเฉพาะเวอร์ชันคาราโอเกะ" ออกแล้วค้นใหม่'
-    : 'ใช้ AI แยกเสียงร้องออก เหลือแต่ดนตรี (เพิ่งเปิดหรือข้ามเพลง อาจรอสักครู่กว่าเสียงร้องจะหาย)';
+    ? 'เพลงนี้เป็นคลิปคาราโอเกะ มักไม่มีเสียงนักร้องอยู่แล้ว ถ้าอยากได้เสียงนักร้อง ให้ค้นใหม่แบบ "ทุกแบบ มีเสียงร้อง"'
+    : 'เหลือแต่ดนตรี เพิ่งเปิดอาจรอสักครู่';
   $('musicV').textContent = S.musicLevel + '%';
-  $('musicHint').textContent = S.vocalCut ? 'ปรับได้ 0–400% ไม่กระทบเพลงที่ไม่ได้ตัดเสียงร้อง' : 'เปิด "ตัดเสียงนักร้อง" ก่อน แล้วปรับได้';
-  document.querySelectorAll('[data-music]').forEach(b => { const d = Number(b.dataset.music); b.disabled = !S.vocalCut || (d < 0 ? S.musicLevel <= 0 : S.musicLevel >= 400); });
-  $('tLyrics').classList.toggle('on', S.lyricsOn);
-  $('offV').textContent = S.lyricsOffset ? `(${S.lyricsOffset > 0 ? '+' : ''}${S.lyricsOffset}s)` : '';
+  $('musicHint').textContent = S.vocalCut ? 'ปรับได้ 0–400%' : 'เปิดตัดเสียงนักร้องก่อน';
+  all('[data-music]').forEach(b => { const d = Number(b.dataset.music); b.disabled = !S.vocalCut || (d < 0 ? S.musicLevel <= 0 : S.musicLevel >= 400); });
+  $('tLyrics').setAttribute('aria-checked', S.lyricsOn);
+  $('offV').textContent = `${S.lyricsOffset > 0 ? '+' : ''}${S.lyricsOffset || 0} วิ`;
+  $('bClear').disabled = !S.queue.length; $('bClear').style.opacity = S.queue.length ? '' : .4;
 }
+document.addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) go(b.dataset.go); });
 $('tab-queue').onclick = e => {
-  const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.del) { const s = S.queue.find(x => x.id == b.dataset.del); if (s && confirm(`ลบ "${s.title}" ออกจากคิว?`)) socket.emit('remove', s.id); }
-  else if (b.dataset.mv) socket.emit('move', { id: Number(b.dataset.id), dir: b.dataset.mv });
-  else if (b.dataset.again !== undefined) { if (!myName) return askName(); socket.emit('add', { song: S.history[b.dataset.again], singer: myName }); }
+  const again = e.target.closest('[data-again]'), row = e.target.closest('[data-q]');
+  if (again) return addSong(S.history[again.dataset.again]);
+  if (!row) return;
+  const i = S.queue.findIndex(x => x.id == row.dataset.q), s = S.queue[i];
+  if (!s) return;
+  const move = dir => () => socket.emit('move', { id: s.id, dir });
+  openSheet(songHead(s, `ลำดับที่ ${i + 1} · ${s.singer}`), [
+    ...(i > 0 ? [{ icon: 'next', label: 'ร้องเป็นเพลงถัดไป', run: move('top') }, { icon: 'up', label: 'เลื่อนขึ้น', run: move('up') }] : []),
+    ...(i < S.queue.length - 1 ? [{ icon: 'down', label: 'เลื่อนลง', run: move('down') }] : []),
+    { icon: 'trash', label: 'ลบออกจากคิว', cls: 'red', keep: true, run: () => ask('ลบออกจากคิว?', s.title, 'ลบ', () => socket.emit('remove', s.id)) },
+  ], s.id);
 };
 
 /* ---------- ควบคุม ---------- */
-$('bPlay').onclick = () => socket.emit('playpause');
-$('bReplay').onclick = () => socket.emit('replay');
-$('bSkip').onclick = () => { if (S.current && confirm(`ข้ามเพลง "${S.current.title}"?`)) socket.emit('skip'); };
-$('bClear').onclick = () => { if (S.queue.length && confirm('ล้างคิวทั้งหมดจริงไหม?')) socket.emit('clearQueue'); };
-let volT; $('vol').oninput = e => { $('volV').textContent = e.target.value; clearTimeout(volT); volT = setTimeout(() => socket.emit('volume', Number(e.target.value)), 120); };
-$('tVocal').onclick = () => socket.emit('vocalCut', !S.vocalCut);
-document.querySelectorAll('[data-music]').forEach(b => b.onclick = () => socket.emit('musicLevel', Number(b.dataset.music)));
-$('tLyrics').onclick = () => socket.emit('lyricsOn', !S.lyricsOn);
-document.querySelectorAll('[data-off]').forEach(b => b.onclick = () => socket.emit('lyricsOffset', Number(b.dataset.off)));
-$('lyForm').onsubmit = e => { e.preventDefault(); socket.emit('lyricsQuery', $('lyQ').value.trim()); toast('กำลังหาคำร้องใหม่บนจอ'); };
-const emojis = ['🎉', '👏', '❤️', '🔥', '🥳', '🎆', '😂', '🍻'];
-$('cheerBtns').innerHTML = emojis.map(e => `<button>${e}</button>`).join('');
-$('cheerBtns').onclick = e => { if (e.target.tagName === 'BUTTON') socket.emit('cheer', { emoji: e.target.textContent, from: myName }); };
+const act = (ev, data) => { buzz(); socket.emit(ev, data); };
+const skip = () => { if (!S || !S.current) return; const id = S.current.id; ask('ข้ามเพลงนี้?', S.current.title, 'ข้าม', () => { if (S.current && S.current.id === id) socket.emit('skip'); }); };
+$('bPlay').onclick = $('miniPlay').onclick = () => act('playpause');
+$('bReplay').onclick = () => act('replay');
+$('bSkip').onclick = $('miniSkip').onclick = skip;
+$('miniOpen').onclick = () => go('ctl');
+$('bClear').onclick = () => ask('ล้างคิวทั้งหมด?', `${S.queue.length} เพลงของทุกคนจะหายไป`, 'ล้างคิว', () => socket.emit('clearQueue'));
+let volT;
+$('vol').oninput = e => { volHeld = true; setVol(e.target.value); clearTimeout(volT); volT = setTimeout(() => { socket.emit('volume', Number($('vol').value)); volT = setTimeout(() => { volHeld = false; }, 600); }, 120); };
+$('tVocal').onclick = () => S && act('vocalCut', !S.vocalCut);
+$('tLyrics').onclick = () => S && act('lyricsOn', !S.lyricsOn);
+all('[data-music]').forEach(b => b.onclick = () => act('musicLevel', Number(b.dataset.music)));
+all('[data-off]').forEach(b => b.onclick = () => act('lyricsOffset', Number(b.dataset.off)));
+$('lyForm').onsubmit = e => { e.preventDefault(); $('lyQ').blur(); socket.emit('lyricsQuery', $('lyQ').value.trim()); toast('กำลังหาคำร้องใหม่บนจอ'); };
+$('cheerBtns').innerHTML = ['🎉', '👏', '❤️', '🔥', '🥳', '🎆', '😂', '🍻'].map(e => `<button>${e}</button>`).join('');
+$('cheerBtns').onclick = e => {
+  if (e.target.tagName !== 'BUTTON') return;
+  act('cheer', { emoji: e.target.textContent, from: myName });
+  const r = e.target.getBoundingClientRect(), f = document.createElement('span');
+  f.className = 'fly'; f.textContent = e.target.textContent;
+  f.style.left = r.left + r.width / 2 - 20 + 'px'; f.style.top = r.top + 'px';
+  document.body.appendChild(f); setTimeout(() => f.remove(), 900);
+};
 
-function toast(m) { const t = $('toast'); t.textContent = m; t.style.opacity = 1; clearTimeout(t._h); t._h = setTimeout(() => t.style.opacity = 0, 2200); }
+function toast(m) { const t = $('toast'); t.firstElementChild.textContent = m; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2200); }
 socket.on('state', st => { S = st; render(); });
 socket.on('toast', m => { if (!/ถึงคิว/.test(m) || (S && S.current && S.current.singer === myName)) toast(m); });
+
 /* ---------- รหัสเข้างาน (เฉพาะลิงก์ออนไลน์) ---------- */
 const CODE_MSG = { need: 'ดูรหัส 6 หลักบนจอใหญ่ หรือสแกน QR บนจอ', wrong: 'รหัสไม่ถูกต้อง ดูรหัสบนจอใหญ่อีกครั้ง', locked: 'ใส่ผิดหลายครั้งเกินไป รอ 10 นาที หรือสแกน QR บนจอแทน', full: 'ตอนนี้มีคนใช้เต็มแล้ว ลองใหม่อีกสักครู่' };
 socket.on('connect_error', e => {
   const why = /^code:(\w+)/.exec(e.message);
   if (!why) return;
   if (why[1] === 'wrong') { entryKey = ''; localStorage.removeItem('karaokeKey'); }
+  $('net').classList.remove('on');
   $('codeMsg').textContent = CODE_MSG[why[1]] || CODE_MSG.need;
   $('codeDlg').style.display = 'flex';
 });
@@ -133,8 +236,8 @@ $('codeForm').onsubmit = e => {
   socket.connect();
 };
 socket.on('key', k => { entryKey = k; localStorage.setItem('karaokeKey', k); });
-socket.on('connect', () => { $('codeDlg').style.display = 'none'; });
+socket.on('connect', () => { $('codeDlg').style.display = 'none'; $('net').classList.remove('on'); });
 socket.on('disconnect', why => {
-  toast('⚠️ หลุดการเชื่อมต่อ กำลังต่อใหม่...');
+  $('net').classList.add('on');
   if (why === 'io server disconnect') setTimeout(() => socket.connect(), 3000);
 });
