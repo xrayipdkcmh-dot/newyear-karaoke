@@ -577,8 +577,9 @@ function onSocket(socket, guest) {
   on('lyricsQuery', q => { state.lyricsQuery = clampStr(q, 120) || null; broadcast(); });
   on('clearQueue', () => { state.queue = []; broadcast(); });
   on('cheer', ({ emoji, from } = {}) => {
-    const ok = ['🎉', '👏', '❤️', '🔥', '🥳', '🎆', '😂', '🍻'];
-    if (ok.includes(emoji)) io.emit('cheer', { emoji, from: clampStr(from, 30) });
+    const ok = ['🎉', '👏', '❤️', '🔥', '🥳', '🎆', '😂', '🍻', '😍', '💯'];
+    // s1 ถึง s20 = สติ๊กเกอร์ใน public/stickers
+    if (ok.includes(emoji) || /^s([1-9]|1\d|20)$/.test(emoji)) io.emit('cheer', { emoji, from: clampStr(from, 30) });
   });
 }
 io.on('connection', socket => onSocket(socket, false));

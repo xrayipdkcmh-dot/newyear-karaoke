@@ -92,6 +92,7 @@ function createGuestLink(opts) {
     next();
   });
   app.get(['/', '/remote'], (req, res) => res.sendFile(path.join(opts.publicDir, 'remote.html')));
+  app.use('/stickers', express.static(path.join(opts.publicDir, 'stickers'), { maxAge: '1d' }));
   app.get('/remote.js', (req, res) => res.sendFile(path.join(opts.publicDir, 'remote.js')));
   let searches = 0;
   setInterval(() => { searches = 0; }, 60e3).unref();

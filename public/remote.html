@@ -111,7 +111,10 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border: 0; bord
 .step button { width: 44px; height: 44px; border-radius: 12px; background: var(--card2); display: grid; place-items: center; }
 .step button:disabled { opacity: .35; }
 .step b { width: 62px; text-align: center; font-variant-numeric: tabular-nums; }
-.cheers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.cheers { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 12px; }
+.cheers.stk { grid-template-columns: repeat(4, 1fr); }
+.cheers.stk button { padding: 4px; }
+.cheers img, .fly img { display: block; width: 100%; background: none; aspect-ratio: 264/270; }
 .cheers button { font-size: 32px; line-height: 1; min-height: 64px; background: var(--card); border-radius: 8px; }
 .fly { position: fixed; z-index: 8; font-size: 34px; pointer-events: none; animation: fly .9s ease-out forwards; }
 @keyframes fly { to { transform: translateY(-180px) scale(1.5); opacity: 0; } }
@@ -226,6 +229,7 @@ button:active:not(:disabled) { opacity: .6; }
     <div class="vol"><svg class="i"><use href="#low"/></svg><input type="range" id="vol" min="0" max="100" aria-label="ความดัง"><svg class="i"><use href="#loud"/></svg></div>
 
     <h2>ส่งกำลังใจขึ้นจอ</h2>
+    <div class="seg" id="cheerSeg"><button type="button" data-c="e" aria-pressed="true">อีโมจิ</button><button type="button" data-c="s" aria-pressed="false">สติ๊กเกอร์ปั่นๆ</button></div>
     <div class="cheers" id="cheerBtns"></div>
 
     <h2>จอใหญ่</h2>

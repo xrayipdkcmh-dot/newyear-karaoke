@@ -391,13 +391,22 @@ setInterval(() => {   // แจ้งคนร้องคนถัดไป
 socket.on('state', st => { S = st; showSide(); if (started) applyState(); else { document.body.classList.toggle('has-song', !!S.current); renderQueue(); } });
 socket.on('command', c => { if (c.type === 'seek' && playerReady) { player.seekTo(c.to, true); player.playVideo(); } });
 socket.on('toast', m => toast(m));
+for (let i = 1; i <= 20; i++) new Image().src = `stickers/${i}.webp`;   // โหลดไว้ก่อน สติ๊กเกอร์แรกจะได้ขึ้นทันที
+let stkNo = 0;
 socket.on('cheer', ({ emoji, from }) => {
   const el = document.createElement('div');
-  el.className = 'cheer';
-  el.style.left = (5 + Math.random() * 65) + '%';
-  el.innerHTML = `${emoji}${from ? `<small>${esc(from)}</small>` : ''}`;
+  const stk = /^s\d+$/.test(emoji);
+  el.className = stk ? 'cheer stk' : 'cheer';
+  if (stk) {
+    const on = document.querySelectorAll('#cheers .stk');
+    if (on.length >= 6) on[0].remove();   // กดรัวพร้อมกันหลายคนก็ยังเห็นวิดีโอ
+    el.style.setProperty('--r', (Math.random() < .5 ? -1 : 1) * (3 + Math.random() * 5) + 'deg');
+    el.style.setProperty('--h', (stkNo >> 2) % 2 ? '55vh' : '21vh');   // 4 ช่อง 2 แถว ไล่ไปเรื่อยๆ จะได้ไม่ทับกัน
+  }
+  el.style.left = (stk ? 2 + [0, 2, 1, 3][stkNo++ % 4] * (S && S.sideOpen === false ? 22 : 15.5) : 5 + Math.random() * 65) + '%';
+  el.innerHTML = `${stk ? `<img src="stickers/${emoji.slice(1)}.webp" alt="">` : emoji}${from ? `<small>${esc(from)}</small>` : ''}`;
   $('cheers').appendChild(el);
-  setTimeout(() => el.remove(), 4200);
+  setTimeout(() => el.remove(), stk ? 5000 : 4200);
   if (emoji === '🎆' || emoji === '🎉') burst(4);
 });
 

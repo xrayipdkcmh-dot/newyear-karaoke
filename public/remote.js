@@ -207,13 +207,26 @@ $('tLyrics').onclick = () => S && act('lyricsOn', !S.lyricsOn);
 all('[data-music]').forEach(b => b.onclick = () => act('musicLevel', Number(b.dataset.music)));
 all('[data-off]').forEach(b => b.onclick = () => act('lyricsOffset', Number(b.dataset.off)));
 $('lyForm').onsubmit = e => { e.preventDefault(); $('lyQ').blur(); socket.emit('lyricsQuery', $('lyQ').value.trim()); toast('กำลังหาคำร้องใหม่บนจอ'); };
-$('cheerBtns').innerHTML = ['🎉', '👏', '❤️', '🔥', '🥳', '🎆', '😂', '🍻'].map(e => `<button>${e}</button>`).join('');
+const EMOJI = ['🎉', '👏', '❤️', '🔥', '🥳', '🎆', '😂', '🍻', '😍', '💯'];
+const STICKERS = ['ก็...ดีนะ', 'ไมค์ขอลา', 'โหยหวนมาก', 'หูยังอยู่ดี', 'เพี้ยนแต่มั่น', 'เสียงหลอนมาก', 'มันส์ถึงกระดูก', 'ให้ที่ใจ 3/10', 'ขออีกเพลง!', 'แก๊ง! ตกรอบ',
+  'เมาแล้วเสียงดี', 'แซ่บเวอร์', 'คีย์หายไปไหน', 'สูงไปไหน!', 'ร้องได้กล้วยๆ', 'ข้างบ้านฝากมา', 'ซึ้งน้ำตาไหล', 'หามส่งด่วน!', 'รอด้วยยย', 'ไม่คืนไมค์!'];   // ลำดับตรงกับ public/stickers/1-20.webp
+function showCheers(k) {
+  all('#cheerSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.c === k));
+  $('cheerBtns').classList.toggle('stk', k === 's');
+  $('cheerBtns').innerHTML = k === 's'
+    ? STICKERS.map((t, i) => `<button data-e="s${i + 1}" aria-label="${t}"><img src="stickers/${i + 1}.webp" alt="" draggable="false"></button>`).join('')
+    : EMOJI.map(e => `<button data-e="${e}">${e}</button>`).join('');
+}
+all('#cheerSeg button').forEach(b => b.onclick = () => showCheers(b.dataset.c));
+showCheers('e');
 $('cheerBtns').onclick = e => {
-  if (e.target.tagName !== 'BUTTON') return;
-  act('cheer', { emoji: e.target.textContent, from: myName });
-  const r = e.target.getBoundingClientRect(), f = document.createElement('span');
-  f.className = 'fly'; f.textContent = e.target.textContent;
-  f.style.left = r.left + r.width / 2 - 20 + 'px'; f.style.top = r.top + 'px';
+  const b = e.target.closest('button');
+  if (!b) return;
+  act('cheer', { emoji: b.dataset.e, from: myName });
+  const r = b.getBoundingClientRect(), f = document.createElement('span');
+  f.className = 'fly'; f.innerHTML = b.innerHTML;
+  const w = b.querySelector('img') ? r.width : 40;
+  f.style.left = r.left + (r.width - w) / 2 + 'px'; f.style.top = r.top + 'px'; if (w > 40) f.style.width = w + 'px';
   document.body.appendChild(f); setTimeout(() => f.remove(), 900);
 };
 
