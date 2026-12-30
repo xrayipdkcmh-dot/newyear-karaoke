@@ -2,6 +2,8 @@
 // ลิงก์ชี้มาที่เซิร์ฟเวอร์แยกในไฟล์นี้ ซึ่งมีแค่หน้ารีโมทกับการค้นหา จอหลักและไฟล์ในคอมออกเน็ตไม่ได้
 const express = require('express');
 const http = require('http');
+const https = require('https');
+const dns = require('dns');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
@@ -14,6 +16,10 @@ const BINARY = {   // sha256 จากหน้า release ของ Cloudflare
   'linux-x64': { file: 'cloudflared-linux-amd64', sha: '1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872' },
 };
 const CONNECT_MS = Number(process.env.TUNNEL_TIMEOUT) || 60000;
+const READY_MS = 20000;            // ต่อสำเร็จแล้วแต่ลิงก์ยังเปิดไม่ได้ในเวลานี้ ให้สร้างลิงก์ใหม่
+const MAX_TRIES = 5;               // เปิดครั้งแรก สร้างใหม่ได้กี่ครั้งก่อนบอกว่าไม่สำเร็จ
+const RETRY_MS = 15000, MAX_RETRY = 40;   // ลิงก์ที่เคยใช้ได้แล้วหลุด (เช่น คอมเปลี่ยน Wi-Fi) ลองใหม่เรื่อยๆ ราว 10 นาที
+const WATCH_MS = 20000, MAX_DEAD = 3;     // ระหว่างใช้งาน เช็กทุก 20 วิ เปิดไม่ได้ 3 ครั้งติดกันถือว่าลิงก์ตาย
 const MAX_GUESTS = 150;            // Quick Tunnel รับได้ 200 คำขอพร้อมกัน เผื่อไว้ให้การค้นหา
 const MAX_WRONG = 10, MAX_WRONG_ALL = 200, WRONG_MS = 10 * 60e3;   // เดารหัสผิดได้กี่ครั้งใน 10 นาที ต่อคน / รวมทุกคน
 const MAX_SEARCH = 90;             // ค้นหารวมกันต่อนาที กัน YouTube บล็อกคอม
@@ -23,12 +29,38 @@ const same = (a, b) => {
   return crypto.timingSafeEqual(h(a), h(b));
 };
 
-/* opts: { publicDir, binDir, fetchChecked, onSocket(socket), search(req, res), onChange(info) } */
+/* ---------- ลิงก์เปิดได้จริงไหม ----------
+   cloudflared ต่อสำเร็จไม่ได้แปลว่าลิงก์ใช้ได้ บางครั้ง Cloudflare ไม่เปิดชื่อเว็บให้ แขกจะเจอ "หาเซิร์ฟเวอร์ไม่พบ"
+   ไม่ถามชื่อเว็บนี้กับ DNS ของเครือข่าย เพราะถ้าถามเร็วไปมันจะจำไว้นานว่าไม่มีเว็บนี้ แล้วแขกในเครือข่ายเดียวกันจะเข้าไม่ได้
+   คืน true = เปิดได้, false = เปิดไม่ได้, null = เช็กไม่ได้ (เช่น เน็ตหลุด) */
+async function linkWorks(url) {
+  const host = new URL(url).hostname;
+  let status;
+  try {
+    const { address } = await dns.promises.lookup('api.trycloudflare.com');
+    status = await new Promise((ok, no) => {
+      const q = https.get({ host: address, servername: host, headers: { Host: host }, path: '/remote', agent: false, timeout: 8000 }, res => { res.resume(); ok(res.statusCode); });
+      q.on('timeout', () => q.destroy(new Error('timeout'))).on('error', no);
+    });
+  } catch { return null; }
+  if (status !== 200) return false;
+  try {                                                                        // ถามเซิร์ฟเวอร์ชื่อต้นทางของ Cloudflare โดยตรง
+    const ns = (await dns.promises.resolveNs('trycloudflare.com'))[0];
+    const r = new dns.promises.Resolver({ timeout: 3000, tries: 1 });
+    r.setServers(await dns.promises.resolve4(ns));
+    await r.resolve4(host);
+  } catch (e) { if (e.hostname === host && (e.code === 'ENOTFOUND' || e.code === 'ENODATA')) return false; }
+  return true;
+}
+
+/* opts: { publicDir, binDir, fetchChecked, onSocket(socket), search(req, res), onChange(info), check(url) } */
 function createGuestLink(opts) {
   const key = crypto.randomBytes(16).toString('base64url');                    // อยู่ใน QR สแกนแล้วเข้าได้เลย
   const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');              // ขึ้นบนจอ สำหรับคนที่พิมพ์ลิงก์เอง
   const link = { state: 'off', url: null, error: null };
+  const check = opts.check || (process.env.TUNNEL_CHECK === 'off' ? async () => true : linkWorks);
   let proc = null, run = 0, port = 0;
+  let tries = 0, everOn = false;   // นับการสร้างลิงก์ในรอบนี้, เคยใช้ได้แล้วหรือยัง
 
   // ---------- รหัสเข้างาน ----------
   const wrong = new Map();
@@ -86,8 +118,13 @@ function createGuestLink(opts) {
   // ---------- เปิด/ปิดลิงก์ ----------
   const info = () => ({ ...link, code: link.state === 'on' ? code : null, entry: link.state === 'on' ? `${link.url}/remote#k=${key}` : null });
   function set(state, more = {}) { Object.assign(link, { url: null, error: null }, more, { state }); opts.onChange(info()); }
+  const pause = ms => new Promise(ok => setTimeout(ok, ms));
   async function open() {
     if (link.state === 'on' || link.state === 'starting') return;
+    tries = 0; everOn = false;
+    await start();
+  }
+  async function start() {
     const mine = ++run;
     set('starting');
     try {
@@ -98,6 +135,38 @@ function createGuestLink(opts) {
       if (mine === run) connect(bin, mine);
     } catch (e) {
       if (mine === run) fail('โหลดตัวเชื่อมต่อไม่สำเร็จ', e.message);
+    }
+  }
+  /* ทิ้งลิงก์นี้แล้วสร้างใหม่ (ชื่อเว็บและ QR จะเปลี่ยน) */
+  async function renew(why, wait) {
+    if (++tries >= (everOn ? MAX_RETRY : MAX_TRIES)) {
+      stop();
+      return fail(everOn ? 'ลิงก์ออนไลน์หลุดและต่อใหม่ไม่ได้ กดเพื่อลองอีกครั้ง' : 'Cloudflare ยังเปิดลิงก์ให้ไม่ได้ กดเพื่อลองอีกครั้ง หรือให้แขกใช้ Wi-Fi เดียวกับคอม', why);
+    }
+    console.warn('ลิงก์ออนไลน์ใช้ไม่ได้ กำลังสร้างใหม่ |', why);
+    stop();
+    const mine = run;
+    set('starting');
+    await pause(wait);
+    if (mine === run) start();
+  }
+  /* รอจนลิงก์เปิดได้จริงจึงขึ้น QR แล้วคอยเช็กต่อระหว่างใช้งาน */
+  async function watch(url, mine) {
+    const until = Date.now() + READY_MS;
+    let works = await check(url);
+    while (mine === run && works !== true && Date.now() < until) { await pause(2000); works = await check(url); }
+    if (mine !== run) return;
+    if (works === false) return renew('Cloudflare ไม่ได้เปิดชื่อเว็บ ' + url, 1000);
+    if (works === null) console.warn('ลิงก์ออนไลน์: เช็กไม่ได้ว่าลิงก์เปิดได้จริงหรือไม่');
+    everOn = true; tries = 0;
+    console.log('ลิงก์ออนไลน์สำหรับแขกพร้อมแล้ว:', url);
+    set('on', { url });
+    for (let dead = 0; mine === run;) {
+      await pause(WATCH_MS);
+      works = await check(url);
+      if (mine !== run) return;
+      dead = works === false ? dead + 1 : works ? 0 : dead;
+      if (dead >= MAX_DEAD) return renew('ลิงก์เปิดไม่ได้แล้ว ' + url, 0);
     }
   }
   function connect(bin, mine) {
@@ -111,8 +180,7 @@ function createGuestLink(opts) {
       url = url || (log.match(/https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/) || [])[0];
       if (!url || !log.includes('Registered tunnel connection')) return;
       ready = true; clearTimeout(timer);
-      // ชื่อเว็บใหม่ใช้เวลาครู่หนึ่งกว่าจะค้นเจอ ถ้าแขกสแกนเร็วไป มือถือจะจำว่าไม่มีเว็บนี้
-      setTimeout(() => { if (mine === run) { console.log('ลิงก์ออนไลน์สำหรับแขกพร้อมแล้ว:', url); set('on', { url }); } }, 4000);
+      watch(url, mine);
     });
     let ended = false;
     const end = why => {
@@ -121,7 +189,7 @@ function createGuestLink(opts) {
       if (proc === p) proc = null;
       if (mine !== run) return;                                                // ปิดเอง
       const last = log.split('\n').filter(l => /\b(ERR|FTL)\b|error|fail/i.test(l)).pop() || log.split('\n').filter(Boolean).pop() || '';
-      if (ready) fail('ลิงก์ออนไลน์หลุด กดเปิดใหม่ได้ (ลิงก์และ QR จะเปลี่ยน)', why);
+      if (ready || everOn) renew(ready ? why : last || why, everOn ? RETRY_MS : 1000);
       else fail('เครือข่ายนี้เปิดลิงก์ออนไลน์ไม่ได้ อาจถูกบล็อกไว้ ลองให้คอมต่อฮอตสปอตมือถือ หรือใช้ Wi-Fi เดียวกัน', timedOut ? `รอเกิน ${CONNECT_MS / 1000} วินาที ${last}` : last || why);
     };
     p.on('error', e => end(e.message));
@@ -129,16 +197,15 @@ function createGuestLink(opts) {
   }
   function fail(message, detail) {
     console.warn('ลิงก์ออนไลน์:', message, '|', detail);
-    io.disconnectSockets(true);
     set('failed', { error: message });
   }
-  function close() {
+  function stop() {
     run++;
     if (proc) { proc.kill(); proc = null; }
     io.disconnectSockets(true);
-    set('off');
   }
+  function close() { stop(); set('off'); }
   process.on('exit', () => { if (proc) proc.kill(); });
   return { info, open, close, emit: (ev, data) => io.emit(ev, data) };
 }
-module.exports = { createGuestLink };
+module.exports = { createGuestLink, linkWorks };

@@ -24,6 +24,7 @@ async function loadInfo() {
     $('guestMsg').textContent = guest.error ? '⚠️ ' + guest.error : on ? 'แขกสแกน QR แล้วเข้าได้เลย' : 'เปิดแล้วรีโมทจะเข้าได้จากอินเทอร์เน็ตด้วยรหัสเข้างาน ถ้าใช้ Wi-Fi ของหน่วยงาน ควรถามฝ่ายไอทีก่อน';
   } else if (was !== guest.state) {
     if (on) toast('📶 แขกใช้เน็ตมือถือสแกน QR ได้แล้ว', 'guest');
+    else if (was === 'on' && guest.state === 'starting') toast('⚠️ ลิงก์ออนไลน์หลุด กำลังสร้างใหม่ QR จะเปลี่ยน', 'guest');
     else if (guest.state === 'failed') toast('⚠️ ' + guest.error, 'guest');
   }
 }
