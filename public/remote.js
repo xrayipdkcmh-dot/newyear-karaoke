@@ -99,7 +99,7 @@ async function search() {
   $('tab-search').scrollTop = 0;
   $('results').innerHTML = '<div class="sk"><i></i><div><i></i><i></i></div></div>'.repeat(6);
   try {
-    const r = await fetch(`/api/search?karaoke=${karaokeOnly}&q=${encodeURIComponent(q)}`, { headers: { 'x-karaoke-key': entryKey, 'ngrok-skip-browser-warning': '1' } }).then(r => r.json());
+    const r = await fetch(`/api/search?karaoke=${karaokeOnly}&q=${encodeURIComponent(q)}`, { headers: { 'x-karaoke-key': entryKey } }).then(r => r.json());
     if (no !== searchNo) return;                  // มีการค้นใหม่กว่านี้แล้ว
     if (r.error) throw new Error(r.error);
     results = r;

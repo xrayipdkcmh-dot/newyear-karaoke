@@ -1,5 +1,4 @@
-// ลิงก์ออนไลน์ให้แขกใช้รีโมทผ่านเน็ตมือถือของตัวเอง
-// ผ่าน Cloudflare Quick Tunnel (ไม่ต้องสมัคร) หรือ ngrok เมื่อผู้ใช้ใส่ Authtoken ของตัวเองไว้ (ชื่อเว็บไม่เปลี่ยน)
+// ลิงก์ออนไลน์ให้แขกใช้รีโมทผ่านเน็ตมือถือของตัวเอง (Cloudflare Quick Tunnel ไม่ต้องสมัคร)
 // ลิงก์ชี้มาที่เซิร์ฟเวอร์แยกในไฟล์นี้ ซึ่งมีแค่หน้ารีโมทกับการค้นหา จอหลักและไฟล์ในคอมออกเน็ตไม่ได้
 const fs = require('fs');
 const express = require('express');
@@ -59,19 +58,12 @@ async function linkWorks(url) {
   return true;
 }
 
-/* ลิงก์ ngrok ชื่อไม่เปลี่ยน ถาม DNS ตามปกติได้ */
-async function ngrokWorks(url) {
-  try { return (await fetch(url + '/remote', { headers: { 'ngrok-skip-browser-warning': '1' }, signal: AbortSignal.timeout(8000) })).status === 200; }
-  catch { return null; }
-}
-
-/* opts: { publicDir, binDir, fetchChecked, onSocket(socket), search(req, res), onChange(info), ngrokToken(), check(url), ngrok } */
+/* opts: { publicDir, binDir, fetchChecked, onSocket(socket), search(req, res), onChange(info), check(url) } */
 function createGuestLink(opts) {
   const key = crypto.randomBytes(16).toString('base64url');                    // อยู่ใน QR สแกนแล้วเข้าได้เลย
   const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');              // ขึ้นบนจอ สำหรับคนที่พิมพ์ลิงก์เอง
   const link = { state: 'off', url: null, error: null, limited: false };
-  let via = 'cloudflare';
-  const check = opts.check || (process.env.TUNNEL_CHECK === 'off' ? async () => true : url => (via === 'ngrok' ? ngrokWorks : linkWorks)(url));
+  const check = opts.check || (process.env.TUNNEL_CHECK === 'off' ? async () => true : linkWorks);
   let proc = null, run = 0, port = 0;
   let tries = 0, limits = 0, everOn = false;   // นับการสร้างลิงก์ในรอบนี้, เคยใช้ได้แล้วหรือยัง
 
@@ -79,8 +71,7 @@ function createGuestLink(opts) {
   const wrong = new Map();
   let wrongAll = 0;
   setInterval(() => { wrong.clear(); wrongAll = 0; }, WRONG_MS).unref();
-  // ngrok ต่อ IP จริงไว้ท้าย x-forwarded-for ค่าอื่นในหัวจดหมายแขกปลอมมาเองได้
-  const ipOf = req => String((via === 'ngrok' ? String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() : req.headers['cf-connecting-ip']) || req.socket.remoteAddress);
+  const ipOf = req => String(req.headers['cf-connecting-ip'] || req.socket.remoteAddress);
   function enter(given, ip) {      // -> 'ok' | 'need' | 'wrong' | 'locked'
     if (!given) return 'need';
     if (same(given, key)) return 'ok';
@@ -131,7 +122,7 @@ function createGuestLink(opts) {
 
   // ---------- เปิด/ปิดลิงก์ ----------
   let since = 0;                 // เริ่มรอลิงก์นี้ตั้งแต่เมื่อไร
-  const info = () => ({ ...link, via, waited: link.state === 'starting' ? Date.now() - since : 0, code: link.state === 'on' ? code : null, entry: link.state === 'on' ? `${link.url}/remote#k=${key}` : null });
+  const info = () => ({ ...link, waited: link.state === 'starting' ? Date.now() - since : 0, code: link.state === 'on' ? code : null, entry: link.state === 'on' ? `${link.url}/remote#k=${key}` : null });
   function set(state, more = {}) { Object.assign(link, { url: null, error: null, limited: false }, more, { state }); opts.onChange(info()); }
   const pause = ms => new Promise(ok => setTimeout(ok, ms));
   async function open() {
@@ -142,50 +133,22 @@ function createGuestLink(opts) {
   async function start() {
     const mine = ++run;
     since = Date.now();
-    const token = opts.ngrokToken ? opts.ngrokToken() : '';
-    via = token ? 'ngrok' : 'cloudflare';
     set('starting');
-    if (token) return connectNgrok(token, mine);
     try {
       const b = BINARY[`${process.platform}-${process.arch}`];
       if (!b && !process.env.CLOUDFLARED) throw new Error('เครื่องนี้ยังไม่รองรับลิงก์ออนไลน์');
       const bin = process.env.CLOUDFLARED || await opts.fetchChecked(RELEASE + b.file, b.sha, path.join(opts.binDir, `cloudflared-${VERSION}${process.platform === 'win32' ? '.exe' : ''}`));
-      await listen();
+      if (!port) port = await new Promise((ok, no) => server.once('error', no).listen(0, '127.0.0.1', () => ok(server.address().port)));
       if (mine === run) connect(bin, mine);
     } catch (e) {
       if (mine === run) fail('โหลดตัวเชื่อมต่อไม่สำเร็จ', e.message);
     }
   }
-  async function listen() {
-    if (!port) port = await new Promise((ok, no) => server.once('error', no).listen(0, '127.0.0.1', () => ok(server.address().port)));
-  }
-  async function connectNgrok(token, mine) {
-    let ngrok, timer;
-    try { ngrok = opts.ngrok || require('@ngrok/ngrok'); }
-    catch { return fail('ยังไม่ได้ติดตั้ง ngrok ให้ต่อเน็ตแล้วปิดเปิดแอปใหม่', 'MODULE_NOT_FOUND'); }
-    try {
-      await listen();
-      const opening = ngrok.forward({ addr: `127.0.0.1:${port}`, authtoken: token });
-      opening.then(l => { if (mine !== run) l.close().catch(() => {}); }, () => {});        // กดยกเลิกหรือหมดเวลาไปก่อน
-      const l = await Promise.race([opening, new Promise((_, no) => { timer = setTimeout(() => no(new Error('timeout')), CONNECT_MS); })]);
-      if (mine !== run) return;
-      proc = { kill: () => { l.close().catch(() => {}); } };
-      watch(l.url(), mine);
-    } catch (e) {
-      if (mine !== run) return;
-      const m = String((e && e.message) || e).replaceAll(token, '***');
-      const code = (m.match(/ERR_NGROK_\d+/) || [])[0];
-      if (everOn && !code) return renew(m, RETRY_MS);
-      run++;                                                                    // ถ้าต่อติดทีหลังให้ปิดทิ้ง
-      if (/ERR_NGROK_10[5-7]\b|authtoken|authentication failed/i.test(m)) fail('Authtoken ของ ngrok ไม่ถูกต้อง คัดลอกจากหน้า ngrok มาใส่ใหม่', m);
-      else fail(code ? `ngrok เปิดลิงก์ให้ไม่ได้ (${code})` : 'ต่อกับ ngrok ไม่ได้ เครือข่ายนี้อาจบล็อกไว้ ลองให้คอมต่อฮอตสปอตมือถือ', m);
-    } finally { clearTimeout(timer); }
-  }
   /* ทิ้งลิงก์นี้แล้วสร้างใหม่ (ชื่อเว็บและ QR จะเปลี่ยน) */
   async function renew(why, wait) {
     if (++tries >= (everOn ? MAX_RETRY : MAX_TRIES)) {
       stop();
-      return fail(everOn ? 'ลิงก์ออนไลน์หลุดและต่อใหม่ไม่ได้ กดเพื่อลองอีกครั้ง' : `${via === 'ngrok' ? 'ngrok' : 'Cloudflare'} ยังเปิดลิงก์ให้ไม่ได้ กดเพื่อลองอีกครั้ง หรือให้แขกใช้ Wi-Fi เดียวกับคอม`, why);
+      return fail(everOn ? 'ลิงก์ออนไลน์หลุดและต่อใหม่ไม่ได้ กดเพื่อลองอีกครั้ง' : 'Cloudflare ยังเปิดลิงก์ให้ไม่ได้ กดเพื่อลองอีกครั้ง หรือให้แขกใช้ Wi-Fi เดียวกับคอม', why);
     }
     console.warn('ลิงก์ออนไลน์ใช้ไม่ได้ กำลังสร้างใหม่ |', why);
     stop();
@@ -208,8 +171,8 @@ function createGuestLink(opts) {
       blind = works === null ? blind + 1 : 0;
     }
     if (mine !== run) return;
-    if (works === false) return renew('ยังเปิดชื่อเว็บไม่ได้ ' + url, 1000);
-    console.log(`ลิงก์ออนไลน์: รอเปิดชื่อเว็บ ${Math.round((Date.now() - since) / 1000)} วินาที`);
+    if (works === false) return renew('Cloudflare ไม่ได้เปิดชื่อเว็บ ' + url, 1000);
+    console.log(`ลิงก์ออนไลน์: รอ Cloudflare เปิดชื่อเว็บ ${Math.round((Date.now() - since) / 1000)} วินาที`);
     if (works === null) console.warn('ลิงก์ออนไลน์: เช็กไม่ได้ว่าลิงก์เปิดได้จริงหรือไม่');
     everOn = true; tries = 0; limits = 0;
     console.log('ลิงก์ออนไลน์สำหรับแขกพร้อมแล้ว:', url);

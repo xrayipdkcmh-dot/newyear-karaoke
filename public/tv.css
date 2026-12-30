@@ -100,12 +100,10 @@ body.noside #sideBtn svg { transform: rotate(180deg); }
 #startBtn { font: inherit; font-size: 36px; font-weight: 800; padding: 18px 54px; border-radius: 99px; border: 0; cursor: pointer; margin: 28px 0 12px;
   background: linear-gradient(90deg, #ff6fb5, #ffd23f); color: #1a0b2e; box-shadow: 0 0 40px rgba(255,111,181,.5); }
 .start-box p { opacity: .75; }
-#guestBtn { display: block; margin: 14px auto 4px; font: inherit; font-size: 18px; padding: 10px 24px; border-radius: 99px; cursor: pointer; color: #fff;
-  background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.3); }
-#guestBtn.on { background: #1f7a4d; border-color: #6fe0a6; }
-#ngrok { max-width: 640px; margin: 0 auto; }
-#ngrok summary { cursor: pointer; opacity: .75; text-decoration: underline; list-style: none; padding: 6px; }
-#ngrok a { color: #ffd23f; }
-#ngrokForm input, #ngrokForm button { font: inherit; font-size: 16px; padding: 10px 16px; border-radius: 10px; border: 1px solid rgba(255,255,255,.3); background: rgba(255,255,255,.1); color: #fff; }
-#ngrokForm input { width: 300px; } #ngrokForm button { cursor: pointer; } #ngrokForm button:not([type]) { background: #ffd23f; color: #1a0b2e; font-weight: 700; }
+#modes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; width: min(640px, 92vw); margin: 18px auto 8px; }
+#modes button { font: inherit; padding: 14px 16px; border-radius: 16px; cursor: pointer; color: #fff; text-align: center; background: rgba(255,255,255,.07); border: 2px solid rgba(255,255,255,.2); }
+#modes b { display: block; font-size: 20px; }
+#modes span { display: block; font-size: 14px; margin-top: 4px; opacity: .85; }
+#modes [aria-checked=true] { border-color: #ffd23f; background: rgba(255,210,63,.16); }
+#modes button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
 #guestMsg { max-width: 640px; margin: 4px auto 12px; min-height: 1.5em; }

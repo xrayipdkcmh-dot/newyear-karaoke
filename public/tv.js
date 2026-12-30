@@ -18,31 +18,27 @@ async function loadInfo() {
   for (const id of ['codeBig', 'codeSmall']) { $(id).classList.toggle('hidden', !on); $(id).innerHTML = on ? `รหัส <b>${esc(guest.code)}</b>` : ''; }
   $('hintBig').textContent = on ? `ใช้เน็ตมือถือของตัวเองได้เลย ไม่ต้องต่อ Wi-Fi (สำรอง ถ้าอยู่ Wi-Fi เดียวกัน: ${info.url})` : 'มือถือต้องต่อ Wi-Fi วงเดียวกับคอมเครื่องนี้' + (guest.state === 'starting' ? ' (ลิงก์ออนไลน์กำลังเปิด พร้อมแล้ว QR จะเปลี่ยนเอง)' : '');
   if (!started) {
-    $('guestBtn').classList.toggle('on', on);
-    $('guestBtn').setAttribute('aria-pressed', on || guest.state === 'starting');
-    $('guestBtn').textContent = { off: '📶 ให้แขกใช้เน็ตมือถือ: ปิดอยู่', starting: `⏳ กำลังเปิดลิงก์ออนไลน์${waited ? ` รอมา ${waited} นาที` : ''} (กดเพื่อยกเลิก)`, on: '📶 ให้แขกใช้เน็ตมือถือ: เปิดอยู่', failed: '📶 ลองเปิดลิงก์ออนไลน์อีกครั้ง' }[guest.state];
-    $('guestMsg').textContent = guest.error ? '⚠️ ' + guest.error : on ? (guest.via === 'ngrok' ? 'แขกสแกน QR ถ้าเจอหน้าของ ngrok ให้กด Visit Site 1 ครั้ง' : 'แขกสแกน QR แล้วเข้าได้เลย') : guest.limited ? 'กดเริ่มปาร์ตี้ได้เลย ขอลิงก์จาก Cloudflare ถี่เกินไป เลยต้องพักก่อน แอปจะลองใหม่เองทุก 5 นาที อย่าเพิ่งปิดเปิดแอปใหม่' : guest.state === 'starting' ? 'กดเริ่มปาร์ตี้ได้เลย ไม่ต้องรอ ' + (guest.via === 'ngrok' ? 'กำลังต่อกับ ngrok' : 'ช่วงนี้ Cloudflare เปิดลิงก์ช้า อาจใช้เวลาตั้งแต่ครึ่งนาทีถึง 20 นาที') + ' พร้อมแล้ว QR บนจอจะเปลี่ยนเอง' : 'เปิดแล้วรีโมทจะเข้าได้จากอินเทอร์เน็ตด้วยรหัสเข้างาน ถ้าใช้ Wi-Fi ของหน่วยงาน ควรถามฝ่ายไอทีก่อน';
-    $('ngrokOff').classList.toggle('hidden', !guest.ngrok);
-    document.querySelector('#ngrok summary').textContent = guest.ngrok ? '✓ ตั้งให้ใช้ ngrok แล้ว (กดเพื่อเปลี่ยน)' : 'ใช้ ngrok แทน Cloudflare (ชื่อเว็บไม่เปลี่ยน)';
+    const net = guest.state !== 'off';
+    $('guestBtn').setAttribute('aria-checked', net);
+    $('wifiBtn').setAttribute('aria-checked', !net);
+    $('guestState').textContent = { off: 'แขกใช้เน็ตมือถือของตัวเอง ผ่าน Cloudflare', starting: '⏳ กำลังเปิดลิงก์' + (waited ? ` รอมา ${waited} นาที` : ''), on: '✓ พร้อมแล้ว สแกน QR ได้เลย', failed: '⚠️ เปิดไม่สำเร็จ กดเพื่อลองอีกครั้ง' }[guest.state];
+    $('guestMsg').textContent = guest.error ? guest.error
+      : !net ? 'บาง Wi-Fi ขององค์กรไม่ให้เครื่องคุยกันเอง ลองสแกนด้วยมือถือก่อนวันงาน'
+      : on ? 'ถ้าแขกพิมพ์ลิงก์เอง ให้ใส่รหัสเข้างานที่อยู่ข้าง QR'
+      : guest.limited ? 'กดเริ่มปาร์ตี้ได้เลย ขอลิงก์จาก Cloudflare ถี่เกินไป เลยต้องพักก่อน แอปจะลองใหม่เองทุก 5 นาที อย่าเพิ่งปิดเปิดแอปใหม่'
+      : 'กดเริ่มปาร์ตี้ได้เลย ไม่ต้องรอ ช่วงนี้ Cloudflare เปิดลิงก์ช้า ตั้งแต่ครึ่งนาทีถึง 20 นาที พร้อมแล้ว QR บนจอจะเปลี่ยนเอง';
   } else if (was !== guest.state) {
     if (on) toast('📶 แขกใช้เน็ตมือถือสแกน QR ได้แล้ว', 'guest');
     else if (was === 'on' && guest.state === 'starting') toast('⚠️ ลิงก์ออนไลน์หลุด กำลังสร้างใหม่ QR จะเปลี่ยน', 'guest');
     else if (guest.state === 'failed') toast('⚠️ ' + guest.error, 'guest');
   }
 }
-function toggleGuest() {
-  const on = guest.state === 'off' || guest.state === 'failed';
-  if (started) toast(on ? '⏳ กำลังเปิดลิงก์ออนไลน์...' : '📶 ปิดลิงก์ออนไลน์แล้ว', 'guest');
+function toggleGuest(on = guest.state === 'off' || guest.state === 'failed') {
+  if (started) toast(on ? '⏳ กำลังเปิดลิงก์ออนไลน์...' : '📶 เปลี่ยนเป็น Wi-Fi วงเดียวกันแล้ว', 'guest');
   fetch('/api/guest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) });
 }
-$('guestBtn').onclick = toggleGuest;
-async function saveNgrok(token) {
-  const r = await fetch('/api/guest/ngrok', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
-  $('ngrokMsg').textContent = r.ok ? '' : (await r.json().catch(() => ({}))).error || 'บันทึกไม่สำเร็จ';
-  if (r.ok) { $('ngrokIn').value = ''; $('ngrok').open = false; }
-}
-$('ngrokForm').onsubmit = e => { e.preventDefault(); saveNgrok($('ngrokIn').value.trim()); };
-$('ngrokOff').onclick = () => saveNgrok('');
+$('guestBtn').onclick = () => { if (guest.state === 'off' || guest.state === 'failed') toggleGuest(true); };
+$('wifiBtn').onclick = () => { if (guest.state !== 'off') toggleGuest(false); };
 socket.on('connect', loadInfo);
 socket.on('guest', loadInfo);
 setInterval(() => { if (guest.state === 'starting') loadInfo(); }, 20000);   // อัปเดตเวลาที่รอ
@@ -432,7 +428,7 @@ document.addEventListener('keydown', e => {
   else if (k === '-') socket.emit('musicLevel', -20);
   else if (k === 'q') toggleSide();
   else if (k === 'r') toggleDrawer();
-  else if (k === 'o') { if (guest.state !== 'on' || confirm('ปิดลิงก์ออนไลน์? แขกที่ใช้เน็ตมือถือจะหลุดทั้งหมด')) toggleGuest(); }
+  else if (k === 'o') { if (guest.state !== 'on' || confirm('เปลี่ยนเป็น Wi-Fi วงเดียวกัน? แขกที่ใช้เน็ตมือถือจะหลุดทั้งหมด')) toggleGuest(); }
   else if (k === 'arrowup') socket.emit('volume', S.volume + 5);
   else if (k === 'arrowdown') socket.emit('volume', S.volume - 5);
 });
