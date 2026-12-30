@@ -171,6 +171,7 @@ function render() {
   $('musicV').textContent = S.musicLevel + '%';
   $('musicHint').textContent = S.vocalCut ? 'ปรับได้ 0–400%' : 'เปิดตัดเสียงนักร้องก่อน';
   all('[data-music]').forEach(b => { const d = Number(b.dataset.music); b.disabled = !S.vocalCut || (d < 0 ? S.musicLevel <= 0 : S.musicLevel >= 400); });
+  $('tFull').setAttribute('aria-checked', !S.sideOpen);
   $('tLyrics').setAttribute('aria-checked', S.lyricsOn);
   $('offV').textContent = `${S.lyricsOffset > 0 ? '+' : ''}${S.lyricsOffset || 0} วิ`;
   $('bClear').disabled = !S.queue.length; $('bClear').style.opacity = S.queue.length ? '' : .4;
@@ -201,6 +202,7 @@ $('bClear').onclick = () => ask('ล้างคิวทั้งหมด?', `
 let volT;
 $('vol').oninput = e => { volHeld = true; setVol(e.target.value); clearTimeout(volT); volT = setTimeout(() => { socket.emit('volume', Number($('vol').value)); volT = setTimeout(() => { volHeld = false; }, 600); }, 120); };
 $('tVocal').onclick = () => S && act('vocalCut', !S.vocalCut);
+$('tFull').onclick = () => S && act('sideOpen', !S.sideOpen);
 $('tLyrics').onclick = () => S && act('lyricsOn', !S.lyricsOn);
 all('[data-music]').forEach(b => b.onclick = () => act('musicLevel', Number(b.dataset.music)));
 all('[data-off]').forEach(b => b.onclick = () => act('lyricsOffset', Number(b.dataset.off)));

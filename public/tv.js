@@ -381,7 +381,7 @@ setInterval(() => {   // แจ้งคนร้องคนถัดไป
   } else box.classList.add('hidden');
 }, 1000);
 
-socket.on('state', st => { S = st; if (started) applyState(); else { document.body.classList.toggle('has-song', !!S.current); renderQueue(); } });
+socket.on('state', st => { S = st; showSide(); if (started) applyState(); else { document.body.classList.toggle('has-song', !!S.current); renderQueue(); } });
 socket.on('command', c => { if (c.type === 'seek' && playerReady) { player.seekTo(c.to, true); player.playVideo(); } });
 socket.on('toast', m => toast(m));
 socket.on('cheer', ({ emoji, from }) => {
@@ -419,12 +419,21 @@ document.addEventListener('keydown', e => {
   else if (k === 'l') socket.emit('lyricsOn', !S.lyricsOn);
   else if (k === '+' || k === '=') socket.emit('musicLevel', 20);
   else if (k === '-') socket.emit('musicLevel', -20);
-  else if (k === 'q') document.body.classList.toggle('noside');
+  else if (k === 'q') toggleSide();
   else if (k === 'r') toggleDrawer();
   else if (k === 'o') { if (guest.state !== 'on' || confirm('ปิดลิงก์ออนไลน์? แขกที่ใช้เน็ตมือถือจะหลุดทั้งหมด')) toggleGuest(); }
   else if (k === 'arrowup') socket.emit('volume', S.volume + 5);
   else if (k === 'arrowdown') socket.emit('volume', S.volume - 5);
 });
+/* ยุบ/เปิดแถบคิวด้านขวา: สถานะอยู่ที่เซิร์ฟเวอร์ จึงสั่งได้ทั้งจากจอนี้และจากรีโมท */
+function toggleSide() { if (S) socket.emit('sideOpen', !S.sideOpen); }
+function showSide() {
+  document.body.classList.toggle('noside', !S.sideOpen);
+  $('sideBtn').setAttribute('aria-expanded', S.sideOpen);
+  $('sideBtn').title = $('sideBtn').ariaLabel = S.sideOpen ? 'ยุบแถบคิว ให้เพลงเต็มจอ (Q)' : 'เปิดแถบคิวและ QR (Q)';
+}
+$('sideBtn').onclick = () => { toggleSide(); $('sideBtn').blur(); };
+new ResizeObserver(() => { $('lyCur').textContent = ''; }).observe($('stage'));   // จอเพลงกว้างขึ้นหรือแคบลง จัดขนาดคำร้องใหม่
 function toggleDrawer() {
   const d = $('drawer');
   if (!$('drawerFrame').src) $('drawerFrame').src = '/remote?pc=1';

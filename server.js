@@ -505,6 +505,7 @@ const state = {
   vocalCut: false,    // ตัดเสียงนักร้อง
   musicLevel: 100,    // % ความดังดนตรีตอนตัดเสียงร้อง (0-400) ตัดเสียงกลางแล้วเพลงมักเบาลงมาก จึงเร่งได้ถึง 4 เท่า
   lyricsOn: true,
+  sideOpen: true,     // แถบ QR/คิวทางขวาของจอใหญ่ (false = ยุบไว้ เพลงเต็มจอ)
   lyricsOffset: 0,    // วินาที (+ = คำร้องมาช้าลง)
   lyricsQuery: null,  // ค้นเนื้อร้องเอง
   history: [],
@@ -570,6 +571,7 @@ function onSocket(socket, guest) {
     state.vocalCut = !!on; broadcast();
   });
   on('musicLevel', step => { state.musicLevel = Math.max(0, Math.min(400, state.musicLevel + (Number(step) || 0))); broadcast(); });
+  on('sideOpen', on => { state.sideOpen = !!on; broadcast(); });
   on('lyricsOn', on => { state.lyricsOn = !!on; broadcast(); });
   on('lyricsOffset', d => { state.lyricsOffset = Math.round((state.lyricsOffset + (Number(d) || 0)) * 10) / 10; broadcast(); });
   on('lyricsQuery', q => { state.lyricsQuery = clampStr(q, 120) || null; broadcast(); });
