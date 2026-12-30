@@ -16,10 +16,13 @@ const BINARY = {   // sha256 จากหน้า release ของ Cloudflare
   'linux-x64': { file: 'cloudflared-linux-amd64', sha: '1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872' },
 };
 const CONNECT_MS = Number(process.env.TUNNEL_TIMEOUT) || 60000;
-const READY_MS = 20000;            // ต่อสำเร็จแล้วแต่ลิงก์ยังเปิดไม่ได้ในเวลานี้ ให้สร้างลิงก์ใหม่
-const MAX_TRIES = 5;               // เปิดครั้งแรก สร้างใหม่ได้กี่ครั้งก่อนบอกว่าไม่สำเร็จ
+// ตั้งแต่ 15 ธ.ค. 2026 Cloudflare เปิดชื่อเว็บช้า ครึ่งนาทีถึงราว 22 นาที (github.com/cloudflare/cloudflared/issues/1835)
+// จึงต้องรอลิงก์เดิม ห้ามรีบสร้างใหม่ เพราะชื่อใหม่ต้องเริ่มรอใหม่ทั้งหมด
+const READY_MS = 30 * 60e3;
+const MAX_TRIES = 3;               // เปิดครั้งแรก สร้างใหม่ได้กี่ครั้งก่อนบอกว่าไม่สำเร็จ
+const MAX_BLIND = 10;               // เช็กไม่ได้ (null) ติดกันกี่ครั้งจึงเลิกรอแล้วขึ้น QR ไปเลย
 const RETRY_MS = 15000, MAX_RETRY = 40;   // ลิงก์ที่เคยใช้ได้แล้วหลุด (เช่น คอมเปลี่ยน Wi-Fi) ลองใหม่เรื่อยๆ ราว 10 นาที
-const WATCH_MS = 20000, MAX_DEAD = 3;     // ระหว่างใช้งาน เช็กทุก 20 วิ เปิดไม่ได้ 3 ครั้งติดกันถือว่าลิงก์ตาย
+const WATCH_MS = 20000, MAX_DEAD = 15;    // ระหว่างใช้งาน เช็กทุก 20 วิ เปิดไม่ได้ติดกัน 5 นาทีถือว่าลิงก์ตาย (เน็ตสะดุดสั้นๆ cloudflared ต่อลิงก์เดิมกลับมาเอง)
 const MAX_GUESTS = 150;            // Quick Tunnel รับได้ 200 คำขอพร้อมกัน เผื่อไว้ให้การค้นหา
 const MAX_WRONG = 10, MAX_WRONG_ALL = 200, WRONG_MS = 10 * 60e3;   // เดารหัสผิดได้กี่ครั้งใน 10 นาที ต่อคน / รวมทุกคน
 const MAX_SEARCH = 90;             // ค้นหารวมกันต่อนาที กัน YouTube บล็อกคอม
@@ -30,7 +33,7 @@ const same = (a, b) => {
 };
 
 /* ---------- ลิงก์เปิดได้จริงไหม ----------
-   cloudflared ต่อสำเร็จไม่ได้แปลว่าลิงก์ใช้ได้ บางครั้ง Cloudflare ไม่เปิดชื่อเว็บให้ แขกจะเจอ "หาเซิร์ฟเวอร์ไม่พบ"
+   cloudflared ต่อสำเร็จไม่ได้แปลว่าลิงก์ใช้ได้ Cloudflare อาจยังไม่เปิดชื่อเว็บให้ แขกจะเจอ "หาเซิร์ฟเวอร์ไม่พบ"
    ไม่ถามชื่อเว็บนี้กับ DNS ของเครือข่าย เพราะถ้าถามเร็วไปมันจะจำไว้นานว่าไม่มีเว็บนี้ แล้วแขกในเครือข่ายเดียวกันจะเข้าไม่ได้
    คืน true = เปิดได้, false = เปิดไม่ได้, null = เช็กไม่ได้ (เช่น เน็ตหลุด) */
 async function linkWorks(url) {
@@ -116,7 +119,8 @@ function createGuestLink(opts) {
   });
 
   // ---------- เปิด/ปิดลิงก์ ----------
-  const info = () => ({ ...link, code: link.state === 'on' ? code : null, entry: link.state === 'on' ? `${link.url}/remote#k=${key}` : null });
+  let since = 0;                 // เริ่มรอลิงก์นี้ตั้งแต่เมื่อไร
+  const info = () => ({ ...link, waited: link.state === 'starting' ? Date.now() - since : 0, code: link.state === 'on' ? code : null, entry: link.state === 'on' ? `${link.url}/remote#k=${key}` : null });
   function set(state, more = {}) { Object.assign(link, { url: null, error: null }, more, { state }); opts.onChange(info()); }
   const pause = ms => new Promise(ok => setTimeout(ok, ms));
   async function open() {
@@ -126,6 +130,7 @@ function createGuestLink(opts) {
   }
   async function start() {
     const mine = ++run;
+    since = Date.now();
     set('starting');
     try {
       const b = BINARY[`${process.platform}-${process.arch}`];
@@ -146,6 +151,7 @@ function createGuestLink(opts) {
     console.warn('ลิงก์ออนไลน์ใช้ไม่ได้ กำลังสร้างใหม่ |', why);
     stop();
     const mine = run;
+    since = Date.now();
     set('starting');
     await pause(wait);
     if (mine === run) start();
@@ -153,10 +159,15 @@ function createGuestLink(opts) {
   /* รอจนลิงก์เปิดได้จริงจึงขึ้น QR แล้วคอยเช็กต่อระหว่างใช้งาน */
   async function watch(url, mine) {
     const until = Date.now() + READY_MS;
-    let works = await check(url);
-    while (mine === run && works !== true && Date.now() < until) { await pause(2000); works = await check(url); }
+    let works = await check(url), blind = 0;
+    while (mine === run && works !== true && Date.now() < until && blind < MAX_BLIND) {
+      await pause(3000);
+      works = await check(url);
+      blind = works === null ? blind + 1 : 0;
+    }
     if (mine !== run) return;
     if (works === false) return renew('Cloudflare ไม่ได้เปิดชื่อเว็บ ' + url, 1000);
+    console.log(`ลิงก์ออนไลน์: รอ Cloudflare เปิดชื่อเว็บ ${Math.round((Date.now() - since) / 1000)} วินาที`);
     if (works === null) console.warn('ลิงก์ออนไลน์: เช็กไม่ได้ว่าลิงก์เปิดได้จริงหรือไม่');
     everOn = true; tries = 0;
     console.log('ลิงก์ออนไลน์สำหรับแขกพร้อมแล้ว:', url);

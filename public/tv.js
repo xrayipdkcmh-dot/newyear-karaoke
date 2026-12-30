@@ -12,16 +12,16 @@ let guest = { state: 'off' };   // ลิงก์ออนไลน์ให้
 async function loadInfo() {
   const info = await fetch('/api/info').then(r => r.json()), was = guest.state;
   guest = info.guest;
-  const on = guest.state === 'on';
+  const on = guest.state === 'on', waited = Math.floor((guest.waited || 0) / 60e3);
   $('qrBig').src = $('qrSmall').src = info.qr;
   $('urlBig').textContent = $('urlSmall').textContent = on ? guest.url.replace('https://', '') : info.url;
   for (const id of ['codeBig', 'codeSmall']) { $(id).classList.toggle('hidden', !on); $(id).innerHTML = on ? `รหัส <b>${esc(guest.code)}</b>` : ''; }
-  $('hintBig').textContent = on ? `ใช้เน็ตมือถือของตัวเองได้เลย ไม่ต้องต่อ Wi-Fi (สำรอง ถ้าอยู่ Wi-Fi เดียวกัน: ${info.url})` : 'มือถือต้องต่อ Wi-Fi วงเดียวกับคอมเครื่องนี้';
+  $('hintBig').textContent = on ? `ใช้เน็ตมือถือของตัวเองได้เลย ไม่ต้องต่อ Wi-Fi (สำรอง ถ้าอยู่ Wi-Fi เดียวกัน: ${info.url})` : 'มือถือต้องต่อ Wi-Fi วงเดียวกับคอมเครื่องนี้' + (guest.state === 'starting' ? ' (ลิงก์ออนไลน์กำลังเปิด พร้อมแล้ว QR จะเปลี่ยนเอง)' : '');
   if (!started) {
     $('guestBtn').classList.toggle('on', on);
     $('guestBtn').setAttribute('aria-pressed', on || guest.state === 'starting');
-    $('guestBtn').textContent = { off: '📶 ให้แขกใช้เน็ตมือถือ: ปิดอยู่', starting: '⏳ กำลังเปิดลิงก์ออนไลน์... (กดเพื่อยกเลิก)', on: '📶 ให้แขกใช้เน็ตมือถือ: เปิดอยู่', failed: '📶 ลองเปิดลิงก์ออนไลน์อีกครั้ง' }[guest.state];
-    $('guestMsg').textContent = guest.error ? '⚠️ ' + guest.error : on ? 'แขกสแกน QR แล้วเข้าได้เลย' : 'เปิดแล้วรีโมทจะเข้าได้จากอินเทอร์เน็ตด้วยรหัสเข้างาน ถ้าใช้ Wi-Fi ของหน่วยงาน ควรถามฝ่ายไอทีก่อน';
+    $('guestBtn').textContent = { off: '📶 ให้แขกใช้เน็ตมือถือ: ปิดอยู่', starting: `⏳ กำลังเปิดลิงก์ออนไลน์${waited ? ` รอมา ${waited} นาที` : ''} (กดเพื่อยกเลิก)`, on: '📶 ให้แขกใช้เน็ตมือถือ: เปิดอยู่', failed: '📶 ลองเปิดลิงก์ออนไลน์อีกครั้ง' }[guest.state];
+    $('guestMsg').textContent = guest.error ? '⚠️ ' + guest.error : on ? 'แขกสแกน QR แล้วเข้าได้เลย' : guest.state === 'starting' ? 'กดเริ่มปาร์ตี้ได้เลย ไม่ต้องรอ ช่วงนี้ Cloudflare เปิดลิงก์ช้า อาจใช้เวลาตั้งแต่ครึ่งนาทีถึง 20 นาที พร้อมแล้ว QR บนจอจะเปลี่ยนเอง' : 'เปิดแล้วรีโมทจะเข้าได้จากอินเทอร์เน็ตด้วยรหัสเข้างาน ถ้าใช้ Wi-Fi ของหน่วยงาน ควรถามฝ่ายไอทีก่อน';
   } else if (was !== guest.state) {
     if (on) toast('📶 แขกใช้เน็ตมือถือสแกน QR ได้แล้ว', 'guest');
     else if (was === 'on' && guest.state === 'starting') toast('⚠️ ลิงก์ออนไลน์หลุด กำลังสร้างใหม่ QR จะเปลี่ยน', 'guest');
@@ -36,6 +36,7 @@ function toggleGuest() {
 $('guestBtn').onclick = toggleGuest;
 socket.on('connect', loadInfo);
 socket.on('guest', loadInfo);
+setInterval(() => { if (guest.state === 'starting') loadInfo(); }, 20000);   // อัปเดตเวลาที่รอ
 
 /* ---------- YouTube player ---------- */
 const tag = document.createElement('script');
