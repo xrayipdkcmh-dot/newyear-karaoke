@@ -64,7 +64,7 @@ body.noside #side { transform: translateX(100%); }
 #sideBtn { position: fixed; z-index: 3; top: 50%; right: 340px; width: 34px; height: 84px; margin-top: -42px; padding: 0; border: 1px solid rgba(255,255,255,.15); border-right: 0;
   border-radius: 14px 0 0 14px; background: #1d0f3a; color: #ffd23f; cursor: pointer; transition: right .3s, opacity .2s; }
 #sideBtn svg { width: 24px; height: 24px; display: block; margin: 0 auto; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; transition: transform .3s; }
-body.noside #sideBtn { right: 0; opacity: .35; }
+body.noside #sideBtn { right: 0; opacity: .6; }
 body.noside #sideBtn svg { transform: rotate(180deg); }
 #sideBtn:hover, #sideBtn:focus-visible { opacity: 1; background: #35205f; }
 .qr-card { display: flex; gap: 12px; align-items: center; background: rgba(255,255,255,.07); padding: 10px; border-radius: 14px; }
