@@ -61,7 +61,7 @@ const isThisPC = req => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.so
 app.get('/api/info', async (req, res) => {
   const url = remoteUrl(), guest = isThisPC(req) ? link.info() : { state: 'off' };   // รหัสเข้างานขึ้นเฉพาะจอหลักบนคอมเครื่องนี้
   const qr = await QRCode.toDataURL(guest.entry || url, { margin: 1, width: 512, color: { dark: '#1a0b2e', light: '#ffffff' } });
-  res.json({ url, qr, guest: { state: guest.state, url: guest.url, code: guest.code, error: guest.error, waited: guest.waited }, addresses: lanAddresses(), vocalCutAvailable: !!ytdlpPath() || canAutoInstall() });
+  res.json({ url, qr, guest: { state: guest.state, url: guest.url, code: guest.code, error: guest.error, waited: guest.waited, limited: guest.limited }, addresses: lanAddresses(), vocalCutAvailable: !!ytdlpPath() || canAutoInstall() });
 });
 // เปิด/ปิดลิงก์ออนไลน์ได้จากคอมเครื่องนี้เท่านั้น จำไว้ใช้รอบหน้าด้วย
 const SETTINGS = path.join(CACHE_DIR, 'settings.json');

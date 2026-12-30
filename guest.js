@@ -1,5 +1,6 @@
 // ลิงก์ออนไลน์ให้แขกใช้รีโมทผ่านเน็ตมือถือของตัวเอง (Cloudflare Quick Tunnel ไม่ต้องสมัคร)
 // ลิงก์ชี้มาที่เซิร์ฟเวอร์แยกในไฟล์นี้ ซึ่งมีแค่หน้ารีโมทกับการค้นหา จอหลักและไฟล์ในคอมออกเน็ตไม่ได้
+const fs = require('fs');
 const express = require('express');
 const http = require('http');
 const https = require('https');
@@ -22,6 +23,7 @@ const READY_MS = 30 * 60e3;
 const MAX_TRIES = 3;               // เปิดครั้งแรก สร้างใหม่ได้กี่ครั้งก่อนบอกว่าไม่สำเร็จ
 const MAX_BLIND = 10;               // เช็กไม่ได้ (null) ติดกันกี่ครั้งจึงเลิกรอแล้วขึ้น QR ไปเลย
 const RETRY_MS = 15000, MAX_RETRY = 40;   // ลิงก์ที่เคยใช้ได้แล้วหลุด (เช่น คอมเปลี่ยน Wi-Fi) ลองใหม่เรื่อยๆ ราว 10 นาที
+const LIMIT_MS = 5 * 60e3, MAX_LIMIT = 12; // ขอลิงก์ถี่ไป Cloudflare ให้พัก (429) ลองใหม่ทุก 5 นาที ไม่เกิน 1 ชั่วโมง
 const WATCH_MS = 20000, MAX_DEAD = 15;    // ระหว่างใช้งาน เช็กทุก 20 วิ เปิดไม่ได้ติดกัน 5 นาทีถือว่าลิงก์ตาย (เน็ตสะดุดสั้นๆ cloudflared ต่อลิงก์เดิมกลับมาเอง)
 const MAX_GUESTS = 150;            // Quick Tunnel รับได้ 200 คำขอพร้อมกัน เผื่อไว้ให้การค้นหา
 const MAX_WRONG = 10, MAX_WRONG_ALL = 200, WRONG_MS = 10 * 60e3;   // เดารหัสผิดได้กี่ครั้งใน 10 นาที ต่อคน / รวมทุกคน
@@ -60,10 +62,10 @@ async function linkWorks(url) {
 function createGuestLink(opts) {
   const key = crypto.randomBytes(16).toString('base64url');                    // อยู่ใน QR สแกนแล้วเข้าได้เลย
   const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');              // ขึ้นบนจอ สำหรับคนที่พิมพ์ลิงก์เอง
-  const link = { state: 'off', url: null, error: null };
+  const link = { state: 'off', url: null, error: null, limited: false };
   const check = opts.check || (process.env.TUNNEL_CHECK === 'off' ? async () => true : linkWorks);
   let proc = null, run = 0, port = 0;
-  let tries = 0, everOn = false;   // นับการสร้างลิงก์ในรอบนี้, เคยใช้ได้แล้วหรือยัง
+  let tries = 0, limits = 0, everOn = false;   // นับการสร้างลิงก์ในรอบนี้, เคยใช้ได้แล้วหรือยัง
 
   // ---------- รหัสเข้างาน ----------
   const wrong = new Map();
@@ -121,11 +123,11 @@ function createGuestLink(opts) {
   // ---------- เปิด/ปิดลิงก์ ----------
   let since = 0;                 // เริ่มรอลิงก์นี้ตั้งแต่เมื่อไร
   const info = () => ({ ...link, waited: link.state === 'starting' ? Date.now() - since : 0, code: link.state === 'on' ? code : null, entry: link.state === 'on' ? `${link.url}/remote#k=${key}` : null });
-  function set(state, more = {}) { Object.assign(link, { url: null, error: null }, more, { state }); opts.onChange(info()); }
+  function set(state, more = {}) { Object.assign(link, { url: null, error: null, limited: false }, more, { state }); opts.onChange(info()); }
   const pause = ms => new Promise(ok => setTimeout(ok, ms));
   async function open() {
     if (link.state === 'on' || link.state === 'starting') return;
-    tries = 0; everOn = false;
+    tries = 0; limits = 0; everOn = false;
     await start();
   }
   async function start() {
@@ -150,9 +152,12 @@ function createGuestLink(opts) {
     }
     console.warn('ลิงก์ออนไลน์ใช้ไม่ได้ กำลังสร้างใหม่ |', why);
     stop();
+    startLater(wait);
+  }
+  async function startLater(wait, more) {
     const mine = run;
     since = Date.now();
-    set('starting');
+    set('starting', more);
     await pause(wait);
     if (mine === run) start();
   }
@@ -169,7 +174,7 @@ function createGuestLink(opts) {
     if (works === false) return renew('Cloudflare ไม่ได้เปิดชื่อเว็บ ' + url, 1000);
     console.log(`ลิงก์ออนไลน์: รอ Cloudflare เปิดชื่อเว็บ ${Math.round((Date.now() - since) / 1000)} วินาที`);
     if (works === null) console.warn('ลิงก์ออนไลน์: เช็กไม่ได้ว่าลิงก์เปิดได้จริงหรือไม่');
-    everOn = true; tries = 0;
+    everOn = true; tries = 0; limits = 0;
     console.log('ลิงก์ออนไลน์สำหรับแขกพร้อมแล้ว:', url);
     set('on', { url });
     for (let dead = 0; mine === run;) {
@@ -200,7 +205,11 @@ function createGuestLink(opts) {
       if (proc === p) proc = null;
       if (mine !== run) return;                                                // ปิดเอง
       const last = log.split('\n').filter(l => /\b(ERR|FTL)\b|error|fail/i.test(l)).pop() || log.split('\n').filter(Boolean).pop() || '';
-      if (ready || everOn) renew(ready ? why : last || why, everOn ? RETRY_MS : 1000);
+      fs.writeFile(path.join(opts.binDir, 'cloudflared.log'), log, () => {});    // ไว้ดูสาเหตุภายหลัง
+      if (!ready && /\b429\b|Too Many Requests|error code: 1015/i.test(log) && ++limits <= MAX_LIMIT) {
+        console.warn('ลิงก์ออนไลน์: ขอลิงก์จาก Cloudflare ถี่เกินไป จะลองใหม่เองใน 5 นาที');
+        startLater(LIMIT_MS, { limited: true });
+      } else if (ready || everOn) renew(ready ? why : last || why, everOn ? RETRY_MS : 1000);
       else fail('เครือข่ายนี้เปิดลิงก์ออนไลน์ไม่ได้ อาจถูกบล็อกไว้ ลองให้คอมต่อฮอตสปอตมือถือ หรือใช้ Wi-Fi เดียวกัน', timedOut ? `รอเกิน ${CONNECT_MS / 1000} วินาที ${last}` : last || why);
     };
     p.on('error', e => end(e.message));
