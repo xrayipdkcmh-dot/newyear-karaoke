@@ -61,15 +61,26 @@ const isThisPC = req => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.so
 app.get('/api/info', async (req, res) => {
   const url = remoteUrl(), guest = isThisPC(req) ? link.info() : { state: 'off' };   // รหัสเข้างานขึ้นเฉพาะจอหลักบนคอมเครื่องนี้
   const qr = await QRCode.toDataURL(guest.entry || url, { margin: 1, width: 512, color: { dark: '#1a0b2e', light: '#ffffff' } });
-  res.json({ url, qr, guest: { state: guest.state, url: guest.url, code: guest.code, error: guest.error, waited: guest.waited, limited: guest.limited }, addresses: lanAddresses(), vocalCutAvailable: !!ytdlpPath() || canAutoInstall() });
+  res.json({ url, qr, guest: { state: guest.state, url: guest.url, code: guest.code, error: guest.error, waited: guest.waited, limited: guest.limited, via: guest.via, ngrok: isThisPC(req) && !!readSettings().ngrokToken }, addresses: lanAddresses(), vocalCutAvailable: !!ytdlpPath() || canAutoInstall() });
 });
 // เปิด/ปิดลิงก์ออนไลน์ได้จากคอมเครื่องนี้เท่านั้น จำไว้ใช้รอบหน้าด้วย
 const SETTINGS = path.join(CACHE_DIR, 'settings.json');
+const saveSettings = more => fs.writeFileSync(SETTINGS, JSON.stringify({ ...readSettings(), ...more }), { mode: 0o600 });
 const readSettings = () => { try { return JSON.parse(fs.readFileSync(SETTINGS, 'utf8')); } catch { return {}; } };
 app.post('/api/guest', (req, res) => {
   if (!isThisPC(req) || !req.is('json') || typeof (req.body || {}).on !== 'boolean') return res.status(403).end();
-  fs.writeFileSync(SETTINGS, JSON.stringify({ ...readSettings(), guestLink: req.body.on }));
+  saveSettings({ guestLink: req.body.on });
   if (req.body.on) link.open(); else link.close();
+  res.json({ ok: true });
+});
+
+// Authtoken ของ ngrok: ใส่ได้จากคอมเครื่องนี้เท่านั้น เก็บในเครื่อง ไม่ส่งกลับไปที่หน้าเว็บ ('' = กลับไปใช้ Cloudflare)
+app.post('/api/guest/ngrok', (req, res) => {
+  const token = req.body && req.body.token;
+  if (!isThisPC(req) || !req.is('json') || typeof token !== 'string') return res.status(403).end();
+  if (token && !/^[\w-]{20,200}$/.test(token)) return res.status(400).json({ error: 'Authtoken ไม่ครบ คัดลอกใหม่อีกครั้ง' });
+  saveSettings({ ngrokToken: token || undefined, guestLink: true });
+  link.close(); link.open();
   res.json({ ok: true });
 });
 
@@ -583,7 +594,7 @@ function onSocket(socket, guest) {
 }
 io.on('connection', socket => onSocket(socket, false));
 const link = createGuestLink({
-  publicDir: path.join(ROOT, 'public'), binDir: BIN_DIR, fetchChecked, search,
+  publicDir: path.join(ROOT, 'public'), binDir: BIN_DIR, fetchChecked, search, ngrokToken: () => readSettings().ngrokToken || '',
   onSocket: socket => onSocket(socket, true),
   onChange: () => io.emit('guest'),                  // จอหลักมาอ่าน QR ใหม่จาก /api/info
 });

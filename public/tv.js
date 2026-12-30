@@ -21,7 +21,9 @@ async function loadInfo() {
     $('guestBtn').classList.toggle('on', on);
     $('guestBtn').setAttribute('aria-pressed', on || guest.state === 'starting');
     $('guestBtn').textContent = { off: '📶 ให้แขกใช้เน็ตมือถือ: ปิดอยู่', starting: `⏳ กำลังเปิดลิงก์ออนไลน์${waited ? ` รอมา ${waited} นาที` : ''} (กดเพื่อยกเลิก)`, on: '📶 ให้แขกใช้เน็ตมือถือ: เปิดอยู่', failed: '📶 ลองเปิดลิงก์ออนไลน์อีกครั้ง' }[guest.state];
-    $('guestMsg').textContent = guest.error ? '⚠️ ' + guest.error : on ? 'แขกสแกน QR แล้วเข้าได้เลย' : guest.limited ? 'กดเริ่มปาร์ตี้ได้เลย ขอลิงก์จาก Cloudflare ถี่เกินไป เลยต้องพักก่อน แอปจะลองใหม่เองทุก 5 นาที อย่าเพิ่งปิดเปิดแอปใหม่' : guest.state === 'starting' ? 'กดเริ่มปาร์ตี้ได้เลย ไม่ต้องรอ ช่วงนี้ Cloudflare เปิดลิงก์ช้า อาจใช้เวลาตั้งแต่ครึ่งนาทีถึง 20 นาที พร้อมแล้ว QR บนจอจะเปลี่ยนเอง' : 'เปิดแล้วรีโมทจะเข้าได้จากอินเทอร์เน็ตด้วยรหัสเข้างาน ถ้าใช้ Wi-Fi ของหน่วยงาน ควรถามฝ่ายไอทีก่อน';
+    $('guestMsg').textContent = guest.error ? '⚠️ ' + guest.error : on ? (guest.via === 'ngrok' ? 'แขกสแกน QR ถ้าเจอหน้าของ ngrok ให้กด Visit Site 1 ครั้ง' : 'แขกสแกน QR แล้วเข้าได้เลย') : guest.limited ? 'กดเริ่มปาร์ตี้ได้เลย ขอลิงก์จาก Cloudflare ถี่เกินไป เลยต้องพักก่อน แอปจะลองใหม่เองทุก 5 นาที อย่าเพิ่งปิดเปิดแอปใหม่' : guest.state === 'starting' ? 'กดเริ่มปาร์ตี้ได้เลย ไม่ต้องรอ ' + (guest.via === 'ngrok' ? 'กำลังต่อกับ ngrok' : 'ช่วงนี้ Cloudflare เปิดลิงก์ช้า อาจใช้เวลาตั้งแต่ครึ่งนาทีถึง 20 นาที') + ' พร้อมแล้ว QR บนจอจะเปลี่ยนเอง' : 'เปิดแล้วรีโมทจะเข้าได้จากอินเทอร์เน็ตด้วยรหัสเข้างาน ถ้าใช้ Wi-Fi ของหน่วยงาน ควรถามฝ่ายไอทีก่อน';
+    $('ngrokOff').classList.toggle('hidden', !guest.ngrok);
+    document.querySelector('#ngrok summary').textContent = guest.ngrok ? '✓ ตั้งให้ใช้ ngrok แล้ว (กดเพื่อเปลี่ยน)' : 'ใช้ ngrok แทน Cloudflare (ชื่อเว็บไม่เปลี่ยน)';
   } else if (was !== guest.state) {
     if (on) toast('📶 แขกใช้เน็ตมือถือสแกน QR ได้แล้ว', 'guest');
     else if (was === 'on' && guest.state === 'starting') toast('⚠️ ลิงก์ออนไลน์หลุด กำลังสร้างใหม่ QR จะเปลี่ยน', 'guest');
@@ -34,6 +36,13 @@ function toggleGuest() {
   fetch('/api/guest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) });
 }
 $('guestBtn').onclick = toggleGuest;
+async function saveNgrok(token) {
+  const r = await fetch('/api/guest/ngrok', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+  $('ngrokMsg').textContent = r.ok ? '' : (await r.json().catch(() => ({}))).error || 'บันทึกไม่สำเร็จ';
+  if (r.ok) { $('ngrokIn').value = ''; $('ngrok').open = false; }
+}
+$('ngrokForm').onsubmit = e => { e.preventDefault(); saveNgrok($('ngrokIn').value.trim()); };
+$('ngrokOff').onclick = () => saveNgrok('');
 socket.on('connect', loadInfo);
 socket.on('guest', loadInfo);
 setInterval(() => { if (guest.state === 'starting') loadInfo(); }, 20000);   // อัปเดตเวลาที่รอ

@@ -66,6 +66,16 @@
     <p>กดหนึ่งครั้งเพื่อให้เบราว์เซอร์อนุญาตเล่นเสียง แล้วกด F11 เพื่อเต็มจอ</p>
     <button id="guestBtn" aria-pressed="false"></button>
     <p id="guestMsg"></p>
+    <details id="ngrok">
+      <summary>ใช้ ngrok แทน Cloudflare (ชื่อเว็บไม่เปลี่ยน)</summary>
+      <form id="ngrokForm">
+        <p>เปิด <a href="https://dashboard.ngrok.com/get-started/your-authtoken" target="_blank" rel="noopener">หน้า Your Authtoken ของ ngrok</a> กด Copy แล้ววางที่นี่ เก็บไว้ในคอมเครื่องนี้เท่านั้น</p>
+        <input id="ngrokIn" type="password" autocomplete="off" placeholder="Authtoken" aria-label="Authtoken ของ ngrok" required>
+        <button>บันทึกและเปิดลิงก์</button>
+        <button type="button" id="ngrokOff">กลับไปใช้ Cloudflare</button>
+        <p id="ngrokMsg" role="status"></p>
+      </form>
+    </details>
   </div>
 </div>
 
