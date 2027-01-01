@@ -31,7 +31,7 @@ if (!myName) askName();
 
 /* ---------- แท็บ ---------- */
 const TITLES = { search: 'เลือกเพลง', queue: 'คิวเพลง', ctl: 'ควบคุม' };
-let tab = 'search', tint = '#333333';
+let tab = 'search', tint = '#333333', headTop = '#121212';
 function go(t) {
   if (t === tab) $('tab-' + t).scrollTo({ top: 0, behavior: 'smooth' });    // แตะแท็บเดิมซ้ำ = กลับขึ้นบนสุด
   tab = t;
@@ -39,7 +39,7 @@ function go(t) {
   all('section').forEach(s => s.classList.toggle('on', s.id === 'tab-' + t));
   $('title').textContent = TITLES[t];
   document.body.classList.toggle('ctl', t === 'ctl');
-  $('tabColor').content = t === 'ctl' ? tint : '#121212';
+  $('tabColor').content = t === 'ctl' ? tint : headTop;
   showMini();
 }
 all('nav button').forEach(b => b.onclick = () => go(b.dataset.tab));
@@ -80,9 +80,22 @@ const songHead = (s, sub) => `<div class="song"><img src="${esc(s.thumb)}" alt="
 function ask(title, text, label, run) { openSheet(`<h3>${esc(title)}</h3><p class="clamp">${esc(text)}</p>`, [{ label, cls: 'main red', run }]); }
 
 /* ---------- ค้นหา ---------- */
-const suggestions = ['เพลงปีใหม่', 'สวัสดีปีใหม่', 'ลูกทุ่ง ฮิต', 'เพลงสตริง 90', 'Bodyslam', 'Silly Fools', 'Potato', 'Getsunova', 'คาราบาว', 'ต่าย อรทัย', 'Ink Waruntorn', 'Happy New Year ABBA'];
+const suggestions = ['ลูกทุ่ง ฮิต', 'เพลงสตริง 90', 'Bodyslam', 'Silly Fools', 'Potato', 'Getsunova', 'คาราบาว', 'ต่าย อรทัย', 'Ink Waruntorn'];
 let karaokeOnly = 0, searchNo = 0;
-$('chips').innerHTML = suggestions.map(s => `<button type="button">${esc(s)}</button>`).join('');
+/* ธีมงานที่เลือกไว้บนคอม: ชื่องาน สี และเพลงแนะนำ */
+let themeKey = '';
+function showTheme(t) {
+  const key = JSON.stringify(t);
+  if (!t || key === themeKey) return;
+  themeKey = key;
+  const st = document.documentElement.style;
+  for (const k of ['main', 'on', 'head']) st.setProperty('--' + k, t[k]);
+  headTop = (/#\w{6}/.exec(t.head) || ['#121212'])[0];
+  if (tab !== 'ctl') $('tabColor').content = headTop;
+  const n = new Date();          // ชื่อว่าง = ธีมปีใหม่ ใส่ปีให้เอง (1 ม.ค. ยังเป็นปีนี้ วันอื่นคือปีหน้า)
+  $('party').textContent = t.title || `สวัสดีปีใหม่ ${n.getFullYear() + (n.getMonth() || n.getDate() > 1 ? 1 : 0)}`;
+  $('chips').innerHTML = [...new Set([...t.chips, ...suggestions])].slice(0, 12).map(s => `<button type="button">${esc(s)}</button>`).join('');
+}
 $('chips').onclick = e => { if (e.target.tagName === 'BUTTON') { $('q').value = e.target.textContent; search(); } };
 $('searchForm').onsubmit = e => { e.preventDefault(); search(); };
 $('q').oninput = () => { $('clearQ').hidden = !$('q').value; };
@@ -142,7 +155,7 @@ let volHeld = false;
 function setVol(v) { $('vol').value = v; $('vol').style.setProperty('--p', v + '%'); }
 function render() {
   const c = S.current;
-  showMini(); setTint(c);
+  showTheme(S.theme); showMini(); setTint(c);
   const playIcon = icon(S.playing ? 'pause' : 'play', true);
   $('miniOpen').innerHTML = c ? `<img src="${esc(c.thumb)}" alt=""><div><div class="t one">${esc(c.title)}</div><div class="m one">${esc(c.singer)}</div></div>` : '';
   $('miniPlay').innerHTML = $('bPlay').innerHTML = playIcon;

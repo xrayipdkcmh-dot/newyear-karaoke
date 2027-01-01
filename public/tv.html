@@ -3,22 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>🎆 คาราโอเกะปีใหม่ - จอหลัก</title>
+<title>คาราโอเกะ - จอหลัก</title>
 <link rel="stylesheet" href="/tv.css">
 </head>
-<body>
+<body class="setup">
+<div id="scene"><div id="scIn"></div></div>
 <canvas id="fx"></canvas>
 
 <div id="stage">
   <div id="playerWrap"><div id="player"></div></div>
 
   <div id="idle">
-    <div class="ny-title">สวัสดีปีใหม่ <span id="nyYear"></span></div>
-    <div class="countdown" id="countdown"></div>
+    <div id="partyTitle"></div>
+    <div id="partySub"></div>
     <div class="idle-qr">
       <img id="qrBig" alt="QR">
       <div>
-        <div class="big">📱 สแกนเพื่อเลือกเพลง</div>
+        <div class="big">สแกนเพื่อเลือกเพลง</div>
         <div class="url" id="urlBig"></div>
         <div class="code hidden" id="codeBig"></div>
         <div class="hint" id="hintBig"></div>
@@ -62,16 +63,18 @@
 <div id="cheers"></div>
 
 <div id="start">
-  <div class="start-box">
-    <div class="ny-title-wrap"><span class="emo">🎆</span> <span class="ny-title small">คาราโอเกะปีใหม่</span> <span class="emo">🎆</span></div>
-    <button id="startBtn">▶ เริ่มปาร์ตี้</button>
-    <p>กดหนึ่งครั้งเพื่อให้เบราว์เซอร์อนุญาตเล่นเสียง แล้วกด F11 เพื่อเต็มจอ</p>
-    <div id="modes" role="radiogroup" aria-label="แขกเข้ารีโมททางไหน">
-      <button id="wifiBtn" role="radio" aria-checked="true"><b>📶 Wi-Fi วงเดียวกัน</b><span>มือถือต่อ Wi-Fi เดียวกับคอม ใช้ได้ทันที</span></button>
-      <button id="guestBtn" role="radio" aria-checked="false"><b>🌐 เน็ตใครเน็ตมัน</b><span id="guestState"></span></button>
-    </div>
-    <p id="guestMsg"></p>
+  <h1>เริ่มงานคาราโอเกะ</h1>
+  <h2 id="thLabel">ธีมงาน</h2>
+  <div id="themes" role="radiogroup" aria-labelledby="thLabel"></div>
+  <label>ชื่องานบนจอ<input id="tTitle" type="text" maxlength="60" autocomplete="off"></label>
+  <label>ข้อความใต้ชื่องาน<input id="tSub" type="text" maxlength="80" autocomplete="off"></label>
+  <h2 id="netLabel">แขกเข้ารีโมททางไหน</h2>
+  <div id="modes" role="radiogroup" aria-labelledby="netLabel">
+    <button id="wifiBtn" role="radio" aria-checked="true"><b>📶 Wi-Fi วงเดียวกัน</b><span>มือถือต่อ Wi-Fi เดียวกับคอม ใช้ได้ทันที</span></button>
+    <button id="guestBtn" role="radio" aria-checked="false"><b>🌐 เน็ตใครเน็ตมัน</b><span id="guestState"></span></button>
   </div>
+  <p id="guestMsg"></p>
+  <div class="go"><button id="startBtn">▶ เริ่มปาร์ตี้</button><p>เริ่มแล้วกด F11 เพื่อเต็มจอ</p></div>
 </div>
 
 <audio id="vcAudio" preload="auto"></audio>

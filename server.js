@@ -1,4 +1,4 @@
-// ปาร์ตี้คาราโอเกะปีใหม่ - เซิร์ฟเวอร์หลัก (รันบนคอม PC)
+// ปาร์ตี้คาราโอเกะ - เซิร์ฟเวอร์หลัก (รันบนคอม PC)
 const express = require('express');
 const http = require('http');
 const os = require('os');
@@ -17,6 +17,7 @@ const { norm, lyricQueries, sameSong, sameArtist, sameWords } = require('./songn
 const { createGuestLink } = require('./guest');
 const { createLog } = require('./log');
 const { roughTimes } = require('./rough');
+const { themeView, themeList, setTheme } = require('./themes');
 const { pickClips, hasLyrics, rightLength, MAX_SECONDS } = require('./clips');
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
@@ -95,6 +96,16 @@ app.post('/api/guest', (req, res) => {
 });
 
 // ---------- ค้นหาเพลงจาก YouTube ----------
+// ธีมงานและชื่องาน: เลือกจากหน้าเริ่มบนคอมเครื่องนี้ จำไว้ใช้รอบหน้า
+app.get('/api/themes', (req, res) => res.json(themeList(readSettings())));
+app.post('/api/theme', (req, res) => {
+  if (!isThisPC(req) || !req.is('json')) return res.status(403).end();
+  const next = setTheme(readSettings(), req.body || {});
+  if (!next) return res.status(400).end();
+  fs.writeFileSync(SETTINGS, JSON.stringify(next));
+  theme = themeView(next); broadcast();
+  res.json({ ok: true });
+});
 app.get('/api/search', search);
 async function search(req, res) {
   let q = String(req.query.q || '').trim().slice(0, 120);
@@ -644,7 +655,8 @@ function restoreParty() {
   if (!state.current) { state.current = state.queue.shift() || null; Object.assign(state, songDefaults(state.current)); state.playing = !!state.current; }
   if (state.current) log('คิว', `เอาคิวจากรอบก่อนกลับมา: ${state.current.title} และอีก ${state.queue.length} เพลง`);
 }
-function publicState() { return { ...state, history: state.history.slice(0, 15) }; }
+let theme = themeView(readSettings());
+function publicState() { return { ...state, theme, history: state.history.slice(0, 15) }; }
 const toAll = (ev, data) => { io.emit(ev, data); link.emit(ev, data); };   // ทั้งเครื่องใน Wi-Fi และแขกที่เข้าทางลิงก์ออนไลน์
 function broadcast() { toAll('state', publicState()); saving = saving || setTimeout(saveParty, 200); prefetch(); }
 // เตรียมเสียงเพลงปัจจุบันและเพลงถัดไปล่วงหน้า เพื่อตัดเสียงร้องหรือปรับเวลาคำร้อง
@@ -781,7 +793,7 @@ server.listen(PORT, '0.0.0.0', () => {
   setupAI();
   if (readSettings().guestLink) link.open();
   const url = remoteUrl();
-  console.log('\n🎆 ปาร์ตี้คาราโอเกะปีใหม่ พร้อมแล้ว!');
+  console.log('\n🎤 ปาร์ตี้คาราโอเกะ พร้อมแล้ว!');
   console.log(`   จอทีวี/คอม:  http://localhost:${PORT}/tv`);
   console.log(`   รีโมทมือถือ: ${url}  (มือถือต้องต่อ Wi-Fi วงเดียวกับคอม)\n`);
   if (process.env.NO_OPEN !== '1') {

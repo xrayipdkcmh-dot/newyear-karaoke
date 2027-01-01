@@ -411,7 +411,7 @@ setInterval(() => {   // แจ้งคนร้องคนถัดไป
   } else box.classList.add('hidden');
 }, 1000);
 
-socket.on('state', st => { S = st; showSide(); if (started) applyState(); else { document.body.classList.toggle('has-song', !!S.current); renderQueue(); renderBadges(); } });
+socket.on('state', st => { S = st; showSide(); showTheme(); if (started) applyState(); else { document.body.classList.toggle('has-song', !!S.current); renderQueue(); renderBadges(); } });
 socket.on('command', c => { if (c.type === 'seek' && playerReady) { player.seekTo(c.to, true); player.playVideo(); } });
 socket.on('toast', m => toast(m));
 for (let i = 1; i <= 20; i++) new Image().src = `stickers/${i}.webp`;   // โหลดไว้ก่อน สติ๊กเกอร์แรกจะได้ขึ้นทันที
@@ -452,8 +452,10 @@ stayAwake();
 
 /* ---------- เริ่ม / คีย์ลัด / รีโมทบนคอม ---------- */
 $('startBtn').onclick = () => {
-  started = true;
+  saveTheme.flush();
+  started = true; document.body.classList.remove('setup');
   $('start').remove();
+  fitTitle();
   buildAudioGraph(); actx.resume();
   if (S) applyState();
 };
@@ -488,30 +490,100 @@ function toggleDrawer() {
 }
 $('remoteBtn').onclick = toggleDrawer;
 
-/* ---------- นับถอยหลังปีใหม่ + พลุ ---------- */
+/* ---------- ธีมงาน: สี ฟอนต์ ฉาก และชื่องาน (ข้อมูลจาก themes.js, ฉากใน public/themes/) ---------- */
+let themes = [], themeId = null, fxKind = '';
+const TV_DEFAULT = { cardLine: 'transparent', sideInk: '#fff', row: 'rgba(255,255,255,.08)', row1: 'rgba(255,255,255,.2)' };
+const themesReady = fetch('/api/themes').then(r => r.json()).then(list => { themes = list; buildThemePicker(); showTheme(); });
+async function showTheme() {
+  const now = S && S.theme, t = now && themes.find(x => x.id === now.id);
+  if (!t) return;
+  if ($('start') && !$('themes').dataset.id) markTheme(t.id);
+  if (t.id !== themeId) {
+    themeId = t.id; fxKind = t.fx; parts = [];
+    const c = { ...TV_DEFAULT, ...t.tv }, st = document.documentElement.style;
+    c.barAcc = c.barAcc || c.acc; c.card2 = t.tv.row || 'rgba(255,255,255,.12)'; c.sideLink = t.tv.sideInk ? c.link : c.acc;
+    for (const k of ['ink', 'stroke', 'subc', 'card', 'cardLine', 'cardInk', 'link', 'side', 'solid', 'acc', 'accInk', 'soft', 'sideInk', 'row', 'row1', 'hl', 'hs', 'bar', 'barAcc', 'card2', 'sideLink']) st.setProperty('--t-' + k, c[k]);
+    Object.assign($('partyTitle').style, { fontFamily: `"${c.font}", "Kanit"`, fontWeight: c.w, fontStyle: c.ital ? 'italic' : '' });
+    $('partySub').style.textShadow = c.subShadow ? '0 2px 10px rgba(0,0,0,.6)' : '';
+    const html = await fetch(`themes/${t.id}.html`).then(r => r.text());
+    if (themeId !== t.id) return;               // เปลี่ยนธีมไปอีกแล้วระหว่างรอ
+    $('scIn').innerHTML = `<img class="bg" src="themes/${t.id}.svg" alt="">${html}`;
+  }
+  showTitle();
+}
+function showTitle() {
+  const t = S && S.theme;
+  if (!t || !themes.length) return;
+  const title = t.title || 'สวัสดีปีใหม่ ' + nyTarget().y, sub = t.sub || (t.id === 'newyear' ? countdownText() : '');
+  if ($('partySub').textContent !== sub) $('partySub').textContent = sub;
+  if ($('partyTitle').textContent !== title) { $('partyTitle').textContent = title; fitTitle(); }
+}
+/* ชื่องานยาวเท่าไรก็ไม่ล้นจอ: ย่อก่อน ถ้ายังไม่พอค่อยขึ้นสองบรรทัด */
+function fitTitle() {
+  const el = $('partyTitle'), t = themes.find(x => x.id === themeId);
+  if (!t) return;
+  const room = $('stage').clientWidth * .94, base = Math.min(t.tv.size * innerWidth / 100, t.tv.size * innerHeight / 56);
+  el.style.whiteSpace = 'nowrap'; el.style.fontSize = base + 'px';
+  const k = room / el.scrollWidth;
+  if (k >= 1) return;
+  if (k >= .62) { el.style.fontSize = base * k + 'px'; return; }
+  el.style.whiteSpace = 'normal';
+  el.style.fontSize = base * Math.max(.36, Math.min(.68, k * 1.6)) + 'px';
+}
+new ResizeObserver(fitTitle).observe($('stage'));
+document.fonts.addEventListener('loadingdone', fitTitle);
+
+/* ---------- หน้าเริ่ม: เลือกธีมและพิมพ์ชื่องาน เห็นผลบนจอทันที ---------- */
+function buildThemePicker() {
+  $('themes').innerHTML = themes.map(t => `<button role="radio" data-id="${t.id}"><img src="themes/${t.id}.webp" alt=""><span>${esc(t.name)}</span></button>`).join('');
+  markTheme();
+}
+function markTheme(id = S && S.theme && S.theme.id) {
+  const t = themes.find(x => x.id === id);
+  if (!t || !$('start')) return;
+  document.querySelectorAll('#themes button').forEach(b => b.setAttribute('aria-checked', b.dataset.id === id));
+  $('themes').dataset.id = id;
+  $('tTitle').value = t.own.title; $('tTitle').placeholder = t.title || `สวัสดีปีใหม่ ${nyTarget().y}`;
+  $('tSub').value = t.own.sub; $('tSub').placeholder = id === 'newyear' ? 'เว้นว่างไว้ = นับถอยหลังปีใหม่' : 'เว้นว่างไว้ = ไม่แสดง';
+}
+function saveTheme() {
+  const t = themes.find(x => x.id === $('themes').dataset.id);
+  if (!t) return;
+  clearTimeout(saveTheme.wait); saveTheme.wait = null;
+  t.own = { title: $('tTitle').value, sub: $('tSub').value };
+  return fetch('/api/theme', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: t.id, ...t.own }) });
+}
+saveTheme.flush = () => { if (saveTheme.wait) saveTheme(); };
+$('themes').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  saveTheme.flush(); markTheme(b.dataset.id); saveTheme();
+};
+for (const id of ['tTitle', 'tSub']) $(id).oninput = () => { clearTimeout(saveTheme.wait); saveTheme.wait = setTimeout(saveTheme, 250); };
+
+/* ---------- นับถอยหลังปีใหม่ (เฉพาะธีมปีใหม่) ---------- */
 function nyTarget() {
   const n = new Date();
   if (n.getMonth() === 0 && n.getDate() === 1) return { y: n.getFullYear(), now: true };
   return { y: n.getFullYear() + 1, t: new Date(n.getFullYear() + 1, 0, 1).getTime(), now: false };
 }
-let celebrated = false;
-function tickCountdown() {
+function countdownText() {
   const g = nyTarget();
-  $('nyYear').textContent = g.y;
-  if (g.now) {
-    $('countdown').textContent = '🎉 Happy New Year! 🎉';
-    if (!celebrated) { celebrated = true; celebrate(g.y); }
-    return;
-  }
+  if (g.now) return '🎉 Happy New Year! 🎉';
   let s = Math.max(0, Math.floor((g.t - Date.now()) / 1000));
   const d = Math.floor(s / 86400); s %= 86400;
   const h = Math.floor(s / 3600); s %= 3600;
   const m = Math.floor(s / 60); s %= 60;
   const pad = x => String(x).padStart(2, '0');
-  $('countdown').textContent = `อีก ${d ? d + ' วัน ' : ''}${pad(h)}:${pad(m)}:${pad(s)} จะถึงปีใหม่`;
-  if (!d && !h && !m && s <= 10 && s > 0) toast(`⏳ ${s}`);
+  return `อีก ${d ? d + ' วัน ' : ''}${pad(h)}:${pad(m)}:${pad(s)} จะถึงปีใหม่`;
 }
-setInterval(tickCountdown, 1000); tickCountdown();
+let celebrated = false;
+setInterval(() => {
+  if (themeId !== 'newyear') return;
+  showTitle();
+  const g = nyTarget(), s = Math.floor((g.t - Date.now()) / 1000);
+  if (g.now) { if (!celebrated && started) { celebrated = true; celebrate(g.y); } }
+  else if (started && s <= 10 && s > 0) toast(`⏳ ${s}`);
+}, 1000);
 function celebrate(y) {
   const c = $('fx'); c.style.zIndex = 8;
   toast(`🎆 สวัสดีปีใหม่ ${y}! 🎆`);
@@ -519,32 +591,74 @@ function celebrate(y) {
   setTimeout(() => { clearInterval(iv); c.style.zIndex = 0; }, 60000);
 }
 
+/* ---------- สิ่งที่ลอยหน้าฉาก: พลุ หิมะ กระดาษสี หยดน้ำ กลีบดอกไม้ แถบเสียง ---------- */
 const cv = $('fx'), ctx = cv.getContext('2d');
-let parts = [];
-function resize() { cv.width = innerWidth; cv.height = innerHeight; }
+let parts = [], drawn = false;
+function resize() { cv.width = innerWidth; cv.height = innerHeight; if (themeId) fitTitle(); }
 addEventListener('resize', resize); resize();
+const rand = (a, b) => a + Math.random() * (b - a), oneOf = a => a[Math.floor(Math.random() * a.length)];
 function burst(n = 1) {
   for (let b = 0; b < n; b++) {
-    const x = cv.width * (0.1 + Math.random() * 0.8), y = cv.height * (0.1 + Math.random() * 0.45);
-    const hue = Math.random() * 360;
+    const x = cv.width * rand(.1, .9), y = cv.height * rand(.1, .55), hue = rand(0, 360);
     for (let i = 0; i < 70; i++) {
-      const a = Math.random() * Math.PI * 2, sp = 1 + Math.random() * 5;
-      parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 60 + Math.random() * 40, hue: hue + Math.random() * 40 });
+      const a = rand(0, Math.PI * 2), sp = rand(1, 6);
+      parts.push({ k: 'spark', x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: rand(60, 100), hue: hue + rand(0, 40) });
     }
   }
 }
-function fxLoop() {
+const FALL = {   // n: จำนวนบนจอ, make: ค่าของแต่ละชิ้น (vy หน่วยเป็นสัดส่วนความสูงจอต่อวินาที)
+  snow: { n: 110, make: () => ({ r: rand(1.6, 5.5), vy: rand(.05, .12), sway: rand(8, 30), c: '#fff', o: rand(.5, .95) }) },
+  confetti: { n: 46, make: () => ({ r: rand(6, 11), vy: rand(.07, .15), sway: rand(10, 40), c: oneOf(['#ff6b5e', '#ffb02e', '#27b3a5', '#4a7dff', '#ff8fb8']), o: .95 }) },
+  water: { n: 44, make: () => Math.random() < .55 ? { k: 'drop', r: rand(3, 7), vy: rand(.3, .55), sway: 0, c: '#fff', o: rand(.55, .9) } : { k: 'petal', r: rand(7, 12), vy: rand(.06, .12), sway: rand(20, 50), c: oneOf(['#ffd21f', '#ffc400']), o: 1 } },
+  petals: { n: 24, make: () => ({ k: 'petal', r: rand(6, 11), vy: rand(.04, .09), sway: rand(25, 60), c: oneOf(['#ff7fa5', '#ffb3c8', '#fff0f4']), o: .95 }) },
+};
+function drawFalling(f, dt, now) {
+  while (parts.filter(p => p.fall).length < f.n) parts.push({ fall: true, x: Math.random(), y: rand(-.1, 1), t: rand(0, 9), k: fxKind, ...f.make() });
+  for (const p of parts) {
+    if (!p.fall) continue;
+    p.y += p.vy * dt;
+    if (p.y > 1.04) Object.assign(p, { y: -.05, x: Math.random() });
+    const a = now / 1000 + p.t, x = p.x * cv.width + Math.sin(a) * p.sway, y = p.y * cv.height;
+    ctx.globalAlpha = p.o; ctx.fillStyle = p.c;
+    if (p.k === 'snow') { ctx.beginPath(); ctx.arc(x, y, p.r, 0, 7); ctx.fill(); continue; }
+    ctx.save(); ctx.translate(x, y);
+    if (p.k === 'drop') { ctx.beginPath(); ctx.moveTo(0, -p.r * 2); ctx.quadraticCurveTo(p.r, -p.r * .2, p.r, p.r * .4); ctx.arc(0, p.r * .4, p.r, 0, Math.PI); ctx.quadraticCurveTo(-p.r, -p.r * .2, 0, -p.r * 2); ctx.fill(); }
+    else if (p.k === 'petal') { ctx.rotate(a * .8); ctx.scale(1, .35 + .65 * Math.abs(Math.cos(a * 1.3))); ctx.beginPath(); ctx.ellipse(0, 0, p.r, p.r * .62, 0, 0, 7); ctx.fill(); }
+    else { ctx.rotate(a * 1.4); ctx.scale(1, Math.cos(a * 3)); ctx.fillRect(-p.r, -p.r * .55, p.r * 2, p.r * 1.1); }
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+}
+function drawBars(now) {      // แถบเสียงของธีมปาร์ตี้ สูงที่ขอบ เตี้ยตรงกลาง
+  const w = $('stage').clientWidth, u = cv.height / 900, step = 21 * u, n = Math.ceil(w / step), t = now / 1000;
+  for (let i = 0; i < n; i++) {
+    const edge = Math.abs(i / n - .5) * 2, beat = .5 + .5 * Math.sin(t * 5.2 + i * 1.7) * Math.sin(t * 2.3 + i * .6);
+    const cells = 2 + Math.round((14 * edge ** 1.6 + 3) * (.35 + .65 * beat));
+    for (let k = 0; k < cells; k++) { ctx.fillStyle = k > 9 ? '#ff6a2b' : k > 5 ? '#ffd23f' : '#d6ff3d'; ctx.fillRect(i * step, cv.height - (12 + k * 12) * u, 15 * u, 8 * u); }
+  }
+}
+let fxAt = 0;
+function fxLoop(now) {
   requestAnimationFrame(fxLoop);
-  const idle = !document.body.classList.contains('has-song');
-  if (idle && Math.random() < 0.035) burst(1);
-  if (!parts.length) { ctx.clearRect(0, 0, cv.width, cv.height); return; }
-  ctx.clearRect(0, 0, cv.width, cv.height);
+  const dt = Math.min(.1, (now - fxAt) / 1000 || 0), idle = !started || !document.body.classList.contains('has-song');
+  fxAt = now;
+  if (idle && fxKind === 'fireworks' && Math.random() < 0.02) burst(1);
+  if (!idle) parts = parts.filter(p => !p.fall);              // ตอนเล่นเพลงไม่วาดฉาก เก็บแรงเครื่องไว้ให้เพลง
+  const busy = parts.length || (idle && (FALL[fxKind] || fxKind === 'bars'));
+  if (busy || drawn) ctx.clearRect(0, 0, cv.width, cv.height);
+  drawn = !!busy;
+  if (!busy) return;
+  if (idle && fxKind === 'bars') drawBars(now);
+  if (idle && FALL[fxKind]) drawFalling(FALL[fxKind], dt, now);
+  if (!parts.some(p => p.k === 'spark')) return;
   ctx.globalCompositeOperation = 'lighter';
   for (const p of parts) {
+    if (p.k !== 'spark') continue;
     p.x += p.vx; p.y += p.vy; p.vy += 0.05; p.vx *= 0.985; p.vy *= 0.985; p.life--;
     ctx.fillStyle = `hsla(${p.hue},100%,65%,${Math.max(0, p.life / 100)})`;
     ctx.fillRect(p.x, p.y, 2.5, 2.5);
   }
-  parts = parts.filter(p => p.life > 0);
+  ctx.globalCompositeOperation = 'source-over';
+  parts = parts.filter(p => p.fall || p.life > 0);
 }
-fxLoop();
+requestAnimationFrame(fxLoop);

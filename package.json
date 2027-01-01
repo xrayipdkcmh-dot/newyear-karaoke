@@ -1,7 +1,7 @@
 {
   "name": "newyear-karaoke",
   "version": "1.0.0",
-  "description": "เว็บแอปคาราโอเกะปีใหม่",
+  "description": "เว็บแอปคาราโอเกะปาร์ตี้",
   "main": "server.js",
   "scripts": {
     "start": "node start.js"
