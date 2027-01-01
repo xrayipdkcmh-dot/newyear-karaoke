@@ -97,13 +97,13 @@ app.get('/api/search', search);
 async function search(req, res) {
   let q = String(req.query.q || '').trim().slice(0, 120);
   if (!q) return res.json([]);
-  const asked = q;
-  if (req.query.karaoke === '1' && !/karaoke|คาราโอเกะ/i.test(q)) q += ' คาราโอเกะ karaoke';
+  const asked = q, karaoke = req.query.karaoke === '1';
+  if (karaoke && !/karaoke|คาราโอเกะ/i.test(q)) q += ' คาราโอเกะ karaoke';
   try {
-    let found = await youtube(q), r = pickClips(found, asked);
+    let found = await youtube(q), r = pickClips(found, asked, karaoke);
     for (const extra of [' official mv', /\p{Script=Thai}/u.test(asked) ? ' เนื้อเพลง' : ' lyrics']) {   // เหลือน้อยหลังตัดคลิปแสดงสดและคลิปยาว ค้นเพิ่มแบบเจาะจง
       if (!r.few) break;
-      found = found.concat(await youtube(asked + extra).catch(() => [])); r = pickClips(found, asked);
+      found = found.concat(await youtube(asked + extra).catch(() => [])); r = pickClips(found, asked, karaoke);
     }
     log('ค้นหา', `${q} | เจอ ${found.length} แสดง ${r.clips.length}`);
     res.json(r.clips.slice(0, 25));
@@ -119,7 +119,7 @@ async function youtube(q) {
   const r = await yts(q).catch(() => sleep(1000).then(() => yts(q)));          // สะดุดครั้งเดียวไม่ต้องให้คนกดใหม่
   const list = (r.videos || []).map(v => ({
     videoId: v.videoId, title: v.title, author: v.author && v.author.name,
-    duration: v.timestamp, seconds: v.seconds, thumb: `https://i.ytimg.com/vi/${v.videoId}/mqdefault.jpg`,
+    duration: v.timestamp, seconds: v.seconds, views: v.views, thumb: `https://i.ytimg.com/vi/${v.videoId}/mqdefault.jpg`,
   }));
   if (list.length) { searched.delete(key); searched.set(key, { at: Date.now(), list }); if (searched.size > 300) searched.delete(searched.keys().next().value); }
   return list;
