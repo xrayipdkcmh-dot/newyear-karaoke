@@ -291,7 +291,9 @@ async function refreshLyrics(key, qs) {
 function showLyrics(r) {
   lyrics = r;
   $('lyInfo').textContent = !r.found && r.pending ? '🔎 กำลังหาเนื้อร้อง...'
+    : !r.found && r.other ? '🙈 เจอแต่เนื้อของศิลปินอื่น จึงไม่แสดง (ค้นเองได้ที่รีโมท > ควบคุม)'
     : !r.found ? '🙈 ไม่พบเนื้อร้องซิงค์ (ค้นเองได้ที่รีโมท > ควบคุม)'
+    : r.rough ? `🎵 คำร้อง: ${r.trackName} - ${r.artistName} · เลื่อนเอง`
     : !r.synced ? `📝 พบเนื้อร้องแต่ไม่มีเวลาซิงค์: ${r.trackName}`
     : r.mismatch && r.pending ? '⏳ กำลังปรับเวลาคำร้องให้ตรงกับคลิปนี้...'
     : r.mismatch ? '⏱ เวลาคำร้องไม่ตรงกับคลิปนี้ จึงไม่ซ้อนคำร้อง (ค้นเองได้ที่รีโมท > ควบคุม)'
@@ -299,7 +301,9 @@ function showLyrics(r) {
 }
 function renderLyrics() {
   requestAnimationFrame(renderLyrics);
-  const box = $('lyrics');
+  const box = $('lyrics'), roll = !!S && !!S.current && S.lyricsOn && !!lyrics.rough && playerReady && !!player.getCurrentTime;
+  $('lyRoll').classList.toggle('hidden', !roll);
+  if (roll) rollLyrics(player.getCurrentTime() - (S.lyricsOffset || 0));
   if (!S || !S.current || !S.lyricsOn || !lyrics.synced || lyrics.mismatch || !playerReady || !player.getCurrentTime) { box.classList.add('hidden'); return; }
   box.classList.remove('hidden');
   const t = player.getCurrentTime() - (S.lyricsOffset || 0);
@@ -327,6 +331,18 @@ function renderLyrics() {
   if ($('lyNext').textContent !== nt) $('lyNext').textContent = nt;
 }
 requestAnimationFrame(renderLyrics);
+/* เลื่อนเนื้อทั้งเพลงขึ้นต่อเนื่อง ให้บรรทัดที่น่าจะกำลังร้องอยู่กลางกรอบ */
+let rolled = null;
+function rollLyrics(t) {
+  const L = lyrics.lines, all = $('lyAll');
+  if (rolled !== L) { rolled = L; all.replaceChildren(...L.map(l => { const d = document.createElement('div'); d.textContent = l.text; return d; })); }
+  let i = -1;
+  while (i + 1 < L.length && L[i + 1].time <= t) i++;
+  const at = k => { const e = all.children[Math.max(0, Math.min(L.length - 1, k))]; return e.offsetTop + e.offsetHeight / 2; };
+  const a = L[i], b = L[i + 1], p = a && b ? Math.min(1, (t - a.time) / Math.max(0.5, b.time - a.time)) : 0;
+  const y = at(i) + (at(i + 1) - at(i)) * p;
+  all.style.transform = `translateY(${(all.parentElement.clientHeight / 2 - y).toFixed(1)}px)`;
+}
 
 /* ---------- นำสถานะมาแสดง ---------- */
 let nowBarTimer = null, lastVocalCut = null, lastMusicLevel = null;
@@ -372,6 +388,8 @@ function applyState() {
 function renderBadges() {
   if (!S) return;
   $('lyOff').classList.toggle('hidden', !S.current || S.lyricsOn);
+  $('lyOff').classList.toggle('brief', !!S.lyricsAuto);
+  $('lyOffWhy').textContent = S.lyricsAuto ? 'คลิปนี้มีเนื้อเพลงอยู่แล้ว' : 'ปิดเนื้อเพลงอยู่ เฉพาะเพลงนี้';
   const vc = S.vocalCut ? (aiOn ? '<span class="on">🎚️ ตัดเสียงร้อง (AI)</span>' : vcActive() ? '<span class="on">🎚️ ตัดเสียงร้อง</span>' : (vcPreparing || aiComing() ? '<span>⏳ กำลังเตรียมเสียงตัดร้อง...</span>' : '<span>🎚️ ตัดเสียงร้อง (ไม่สำเร็จ)</span>')) : '';
   $('badges').innerHTML = vc + (S.lyricsOffset ? `<span>คำร้อง ${S.lyricsOffset > 0 ? '+' : ''}${S.lyricsOffset}s</span>` : '');
 }

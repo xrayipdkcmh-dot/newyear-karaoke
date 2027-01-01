@@ -31,6 +31,8 @@ function clipKind(title, author, q = '') {
    ใครก็เขียนว่า Official หรือ Lyrics ได้ จึงดูช่องหรือยอดวิวประกอบ */
 const MV = /(?<![a-z])(mv|m\/v|music\s*video|official\s*(hd\s*|4k\s*|remastered\s*)*video|visuali[sz]er)(?![a-z])|เอ็มวี|มิวสิ[กค]\s*วิดีโอ/i;
 const LYRIC = /(?<![a-z])lyrics?(?![a-z])|เนื้อเพลง|เนื้อร้อง/i;
+/* คลิปที่มีเนื้อร้องบนภาพอยู่แล้ว ดูจากชื่อคลิป (#เนื้อเพลง เป็นแค่แท็ก ไม่นับ) ไม่แน่ใจถือว่าไม่มี */
+const hasLyrics = title => { const t = String(title || '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/#\S+/g, ' ').replace(/_/g, ' '); return (LYRIC.test(t) || /karaoke|คาราโอเกะ/i.test(t)) && !/no lyrics|ไม่มีเนื้อ/i.test(t); };
 const KARAOKE = /karaoke|คาราโอเกะ|instrumental|backing track/i;
 const REMADE = /(?<![a-z])(cover|remix|parody)(ed)?(?![a-z])|คัฟเวอร์|โคฟเวอร์|รีมิกซ์|แปลงเพลง/i;
 function clipRank(v, q, karaoke) {
@@ -57,4 +59,4 @@ function pickClips(list, q, karaoke) {
   return { clips: [...first, ...rest], few: few || good.length < 4 || (!karaoke && !first.some(v => rank.get(v) >= 4)) };
 }
 const rightLength = s => s >= MIN_SECONDS && s <= MAX_SECONDS;
-module.exports = { clipKind, pickClips, rightLength, MAX_SECONDS };
+module.exports = { clipKind, pickClips, hasLyrics, rightLength, MAX_SECONDS };
