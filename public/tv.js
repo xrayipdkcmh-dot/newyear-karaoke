@@ -1,5 +1,5 @@
 /* จอหลัก: เล่นเพลง YouTube, แสดงคำร้องซิงค์, ตัดเสียงร้อง, คิว, QR */
-const socket = io();
+const socket = io({ auth: { page: 'tv' } });
 const $ = id => document.getElementById(id);
 let S = null;              // สถานะล่าสุดจากเซิร์ฟเวอร์
 let player = null, playerReady = false;
@@ -8,10 +8,13 @@ let lastPlaying = null;
 let started = false;
 
 /* ---------- ข้อมูล QR ---------- */
+let lanUrl = null;
 let guest = { state: 'off' };   // ลิงก์ออนไลน์ให้แขกใช้เน็ตมือถือของตัวเอง
 async function loadInfo() {
   const info = await fetch('/api/info').then(r => r.json()), was = guest.state;
   guest = info.guest;
+  if (started && lanUrl && info.url !== lanUrl && guest.state !== 'on') toast('📶 เครือข่ายเปลี่ยน สแกน QR ใหม่บนจอ', 'guest');
+  lanUrl = info.url;
   const on = guest.state === 'on', waited = Math.floor((guest.waited || 0) / 60e3);
   $('qrBig').src = $('qrSmall').src = info.qr;
   $('urlBig').textContent = $('urlSmall').textContent = on ? guest.url.replace('https://', '') : info.url;
@@ -66,6 +69,7 @@ window.onYouTubeIframeAPIReady = () => {
         const msg = (e.data === 101 || e.data === 150) ? 'เพลงนี้เจ้าของไม่อนุญาตให้เล่นนอก YouTube' : 'เล่นเพลงนี้ไม่ได้';
         toast(`⚠️ ${msg} ข้ามไปเพลงถัดไป`);
         const id = S && S.current && S.current.id;
+        socket.emit('playError', e.data);
         setTimeout(() => id && socket.emit('ended', id), 2500);
       },
     },
@@ -367,6 +371,7 @@ function applyState() {
 }
 function renderBadges() {
   if (!S) return;
+  $('lyOff').classList.toggle('hidden', !S.current || S.lyricsOn);
   const vc = S.vocalCut ? (aiOn ? '<span class="on">🎚️ ตัดเสียงร้อง (AI)</span>' : vcActive() ? '<span class="on">🎚️ ตัดเสียงร้อง</span>' : (vcPreparing || aiComing() ? '<span>⏳ กำลังเตรียมเสียงตัดร้อง...</span>' : '<span>🎚️ ตัดเสียงร้อง (ไม่สำเร็จ)</span>')) : '';
   $('badges').innerHTML = vc + (S.lyricsOffset ? `<span>คำร้อง ${S.lyricsOffset > 0 ? '+' : ''}${S.lyricsOffset}s</span>` : '');
 }
@@ -388,7 +393,7 @@ setInterval(() => {   // แจ้งคนร้องคนถัดไป
   } else box.classList.add('hidden');
 }, 1000);
 
-socket.on('state', st => { S = st; showSide(); if (started) applyState(); else { document.body.classList.toggle('has-song', !!S.current); renderQueue(); } });
+socket.on('state', st => { S = st; showSide(); if (started) applyState(); else { document.body.classList.toggle('has-song', !!S.current); renderQueue(); renderBadges(); } });
 socket.on('command', c => { if (c.type === 'seek' && playerReady) { player.seekTo(c.to, true); player.playVideo(); } });
 socket.on('toast', m => toast(m));
 for (let i = 1; i <= 20; i++) new Image().src = `stickers/${i}.webp`;   // โหลดไว้ก่อน สติ๊กเกอร์แรกจะได้ขึ้นทันที
@@ -418,6 +423,14 @@ function toast(msg, kind) {   // kind เดียวกันแทนที่
   $('toasts').appendChild(el);
   setTimeout(() => { el.style.opacity = 0; setTimeout(() => el.remove(), 500); }, 2600);
 }
+
+/* ---------- กันจอดับและเครื่องหลับระหว่างงาน (ได้เฉพาะตอนที่หน้านี้แสดงอยู่บนจอ) ---------- */
+async function stayAwake() {
+  if (document.visibilityState !== 'visible' || !navigator.wakeLock) return;
+  try { await navigator.wakeLock.request('screen'); } catch { /* เช่น แบตเตอรี่ต่ำ Windows ไม่อนุญาต */ }
+}
+document.addEventListener('visibilitychange', stayAwake);          // สลับหน้าต่างแล้วสิทธิ์หลุด ต้องขอใหม่
+stayAwake();
 
 /* ---------- เริ่ม / คีย์ลัด / รีโมทบนคอม ---------- */
 $('startBtn').onclick = () => {

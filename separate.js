@@ -122,7 +122,7 @@ async function processChunk(job, c) {
   return env;
 }
 let jobs = [];           // เรียงตามความสำคัญ ตัวแรกคือเพลงที่กำลังเล่น
-let running = false;
+let running = false, active = null;   // active = เพลงที่กำลังคำนวณอยู่
 function nextChunk(job) {   // ไล่จากจุดที่กำลังเล่นไปท้ายเพลง แล้วค่อยย้อนมาเก็บต้นเพลง
   for (let i = 0; i < job.chunks; i++) { const c = (job.from + i) % job.chunks; if (!job.done[c]) return c; }
   return -1;
@@ -144,10 +144,11 @@ async function loop() {
   if (running) return;
   running = true;
   while (jobs.length) {
-    const job = pickJob();
+    const job = active = pickJob();
     try {
       if (!job.pcm) {
         job.pcm = await decode(job.file);
+        if (job.dropped) { cleanup(job); continue; }
         job.chunks = Math.ceil(job.pcm.length / 2 / STEP);
         job.done = new Uint8Array(job.chunks);
         job.fd = fs.openSync(job.out + '.part', 'w');
@@ -155,21 +156,26 @@ async function loop() {
         continue;                        // ลำดับงานอาจเปลี่ยนระหว่างถอดรหัส
       }
       const c = nextChunk(job), t0 = Date.now();
-      if (c >= 0) { const env = await processChunk(job, c); job.done[c] = 1; process.send({ id: job.id, chunk: c, env, ms: Date.now() - t0 }); }
+      if (c >= 0) { const env = await processChunk(job, c); if (job.dropped) { cleanup(job); continue; } job.done[c] = 1; process.send({ id: job.id, chunk: c, env, ms: Date.now() - t0 }); }
       if (nextChunk(job) < 0) {
         fs.closeSync(job.fd); fs.renameSync(job.out + '.part', job.out);
         jobs = jobs.filter(j => j !== job);
         process.send({ id: job.id, complete: true });
       }
     } catch (e) {
+      if (job.dropped) { cleanup(job); continue; }
       if (job.fd !== undefined) try { fs.closeSync(job.fd); } catch {}
       jobs = jobs.filter(j => j !== job);
       process.send({ id: job.id, error: e.message });
     }
   }
-  running = false;
+  running = false; active = null;
 }
-process.on('message', m => {   // { jobs: [{ id, file, out, at }] } รายการล่าสุดทั้งหมด เรียงตามความสำคัญ
+function cleanup(job) {     // เพลงออกจากคิวแล้ว ทิ้งไฟล์ที่ทำค้างไว้
+  if (job.fd !== undefined) { try { fs.closeSync(job.fd); } catch {} try { fs.unlinkSync(job.out + '.part'); } catch {} }
+  job.pcm = null;
+}
+process.on('message', m => {   // { jobs: [{ id, file, out, at }], keep: [id ที่ยังอยู่ในคิว] } รายการล่าสุดทั้งหมด เรียงตามความสำคัญ
   const old = new Map(jobs.map(j => [j.id, j]));
   const next = m.jobs.map(j => {
     const job = old.get(j.id) || { ...j };
@@ -178,7 +184,9 @@ process.on('message', m => {   // { jobs: [{ id, file, out, at }] } รายก
     old.delete(j.id);
     return job;
   });
-  jobs = [...next, ...old.values()];     // เพลงที่ทำค้างไว้แล้วถูกเลื่อนไปท้าย ไม่ทิ้ง
+  const rest = [...old.values()], keep = new Set(m.keep || rest.map(j => j.id));
+  jobs = [...next, ...rest.filter(j => keep.has(j.id))];     // เพลงที่ทำค้างไว้แล้วถูกเลื่อนไปท้าย ไม่ทิ้ง
+  for (const j of rest) if (!keep.has(j.id)) { j.dropped = true; if (j !== active) cleanup(j); }
   if (session) loop();
 });
 process.on('disconnect', () => process.exit(0));   // ปิดโปรแกรมหลักแล้วต้องไม่ค้างอยู่เบื้องหลัง

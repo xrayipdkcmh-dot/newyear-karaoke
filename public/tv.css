@@ -44,6 +44,10 @@ body.has-song #idle { display: none; }
   clip-path: inset(-20% var(--q, 100%) -20% 0); }
 #lyInfo { position: absolute; right: 16px; bottom: 12px; font-size: 13px; opacity: .6; background: rgba(0,0,0,.5); padding: 4px 10px; border-radius: 8px; }
 
+#lyOff { position: absolute; left: 50%; bottom: 5%; transform: translateX(-50%); max-width: 94%; background: rgba(20,8,45,.85); border: 2px solid #ffd23f; color: #ffd23f; font-weight: 700;
+  font-size: clamp(16px, 1.7vw, 30px); padding: .4em 1.1em; border-radius: 99px; white-space: nowrap; }
+#lyOff small { font-weight: 400; font-size: .7em; color: #fff; margin-left: .5em; }
+
 /* ---------- แถบเพลงปัจจุบัน ---------- */
 #nowBar { position: absolute; top: 14px; left: 14px; max-width: 70%; background: linear-gradient(90deg, rgba(20,8,45,.88), rgba(20,8,45,.4));
   padding: 10px 18px; border-radius: 14px; border-left: 5px solid #ffd23f; transition: opacity 1s; }

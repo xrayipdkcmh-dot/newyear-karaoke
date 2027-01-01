@@ -2,7 +2,7 @@
 // เข้าทางลิงก์ออนไลน์ต้องมีรหัส: อยู่ใน QR (#k=...) หรือพิมพ์รหัส 6 หลักจากบนจอ ส่วนทาง Wi-Fi เดียวกันไม่ถามรหัส
 let entryKey = new URLSearchParams(location.hash.slice(1)).get('k') || localStorage.getItem('karaokeKey') || '';
 if (location.hash) history.replaceState(null, '', location.pathname + location.search);
-const socket = io({ auth: cb => cb({ key: entryKey }) });
+const socket = io({ auth: cb => cb({ key: entryKey, name: myName }) });
 const $ = id => document.getElementById(id);
 const all = sel => document.querySelectorAll(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -21,6 +21,7 @@ $('nameForm').onsubmit = e => {
   if (!name) return;
   myName = name;
   localStorage.setItem('karaokeName', myName);
+  socket.emit('me', myName);
   $('nameIn').blur(); $('nameDlg').style.display = 'none'; showName();
   if (S) render();
 };
@@ -80,7 +81,7 @@ function ask(title, text, label, run) { openSheet(`<h3>${esc(title)}</h3><p clas
 
 /* ---------- ค้นหา ---------- */
 const suggestions = ['เพลงปีใหม่', 'สวัสดีปีใหม่', 'ลูกทุ่ง ฮิต', 'เพลงสตริง 90', 'Bodyslam', 'Silly Fools', 'Potato', 'Getsunova', 'คาราบาว', 'ต่าย อรทัย', 'Ink Waruntorn', 'Happy New Year ABBA'];
-let karaokeOnly = 1, searchNo = 0;
+let karaokeOnly = 0, searchNo = 0;
 $('chips').innerHTML = suggestions.map(s => `<button type="button">${esc(s)}</button>`).join('');
 $('chips').onclick = e => { if (e.target.tagName === 'BUTTON') { $('q').value = e.target.textContent; search(); } };
 $('searchForm').onsubmit = e => { e.preventDefault(); search(); };
@@ -107,7 +108,7 @@ async function search() {
       <div class="song" data-song="${i}"><img src="${esc(v.thumb)}" alt="" loading="lazy">
         <div class="tx"><div class="t clamp">${esc(v.title)}</div><div class="m one">${esc(v.duration)} · ${esc(v.author)}</div></div>
         <button class="round add" data-add="${i}" aria-label="เพิ่มเข้าคิว ${esc(v.title)}"><span>${icon('plus')}</span></button></div>`).join('')
-      : `<div class="empty">${icon('search')}<b>ไม่พบเพลง</b>ลองพิมพ์ชื่อเพลงคู่กับชื่อศิลปิน</div>`;
+      : `<div class="empty">${icon('search')}<b>ไม่พบเพลง</b>ลองพิมพ์ชื่อเพลงคู่กับชื่อศิลปิน<br>แสดงเฉพาะ MV คลิปเนื้อเพลง และคาราโอเกะ ที่ยาวไม่เกิน 10 นาที</div>`;
   } catch (e) { if (no === searchNo) $('results').innerHTML = `<div class="empty">${icon('search')}<b>ค้นหาไม่สำเร็จ</b>${esc(e instanceof TypeError || e instanceof SyntaxError ? 'เช็กอินเทอร์เน็ตแล้วลองอีกครั้ง' : e.message)}</div>`; }
 }
 function addSong(song, playNext, btn) {
@@ -162,12 +163,13 @@ function render() {
   // ควบคุม
   if (!volHeld) setVol(S.volume);
   $('tVocal').setAttribute('aria-checked', S.vocalCut);
+  $('tVocal').disabled = $('tLyrics').disabled = !c;        // มีผลเฉพาะเพลงที่กำลังเล่น
   // คลิปคาราโอเกะมักไม่มีเสียงนักร้องมาแต่แรก ปิดปุ่มนี้แล้วจึงไม่มีเสียงร้องให้กลับมา
   const karaokeClip = !!c && /karaoke|คาราโอเกะ|instrumental|backing track/i.test(c.title);
   $('vocalHint').classList.toggle('warn', karaokeClip);
   $('vocalHint').textContent = karaokeClip
     ? 'เพลงนี้เป็นคลิปคาราโอเกะ มักไม่มีเสียงนักร้องอยู่แล้ว ถ้าอยากได้เสียงนักร้อง ให้ค้นใหม่แบบ "ทุกแบบ มีเสียงร้อง"'
-    : 'เหลือแต่ดนตรี เพิ่งเปิดอาจรอสักครู่';
+    : 'มีผลเฉพาะเพลงนี้ เพิ่งเปิดอาจรอสักครู่';
   $('musicV').textContent = S.musicLevel + '%';
   $('musicHint').textContent = S.vocalCut ? 'ปรับได้ 0–400%' : 'เปิดตัดเสียงนักร้องก่อน';
   all('[data-music]').forEach(b => { const d = Number(b.dataset.music); b.disabled = !S.vocalCut || (d < 0 ? S.musicLevel <= 0 : S.musicLevel >= 400); });
@@ -201,9 +203,9 @@ $('miniOpen').onclick = () => go('ctl');
 $('bClear').onclick = () => ask('ล้างคิวทั้งหมด?', `${S.queue.length} เพลงของทุกคนจะหายไป`, 'ล้างคิว', () => socket.emit('clearQueue'));
 let volT;
 $('vol').oninput = e => { volHeld = true; setVol(e.target.value); clearTimeout(volT); volT = setTimeout(() => { socket.emit('volume', Number($('vol').value)); volT = setTimeout(() => { volHeld = false; }, 600); }, 120); };
-$('tVocal').onclick = () => S && act('vocalCut', !S.vocalCut);
+$('tVocal').onclick = () => S && S.current && act('vocalCut', { on: !S.vocalCut, id: S.current.id });
 $('tFull').onclick = () => S && act('sideOpen', !S.sideOpen);
-$('tLyrics').onclick = () => S && act('lyricsOn', !S.lyricsOn);
+$('tLyrics').onclick = () => S && S.current && act('lyricsOn', { on: !S.lyricsOn, id: S.current.id });
 all('[data-music]').forEach(b => b.onclick = () => act('musicLevel', Number(b.dataset.music)));
 all('[data-off]').forEach(b => b.onclick = () => act('lyricsOffset', Number(b.dataset.off)));
 $('lyForm').onsubmit = e => { e.preventDefault(); $('lyQ').blur(); socket.emit('lyricsQuery', $('lyQ').value.trim()); toast('กำลังหาคำร้องใหม่บนจอ'); };

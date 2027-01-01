@@ -3,3 +3,4 @@ cache/
 bin/
 backup/
 .version.json
+logs/

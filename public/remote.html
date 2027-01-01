@@ -106,6 +106,7 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border: 0; bord
 .tg { width: 52px; height: 32px; border-radius: 16px; background: #5c5c5c; position: relative; flex: none; transition: background .2s; }
 .tg::after { content: ""; position: absolute; top: 2px; left: 2px; width: 28px; height: 28px; border-radius: 50%; background: #fff; box-shadow: 0 2px 5px rgba(0,0,0,.35); transition: transform .22s cubic-bezier(.3,.8,.3,1); }
 .tg[aria-checked=true] { background: #17a84a; }
+.tg:disabled { opacity: .4; }
 .tg[aria-checked=true]::after { transform: translateX(20px); }
 .step { display: flex; align-items: center; flex: none; }
 .step button { width: 44px; height: 44px; border-radius: 12px; background: var(--card2); display: grid; place-items: center; }
@@ -206,8 +207,8 @@ button:active:not(:disabled) { opacity: .6; }
         <button type="button" id="clearQ" aria-label="ล้างคำค้น" hidden><svg class="i"><use href="#x"/></svg></button>
       </form>
       <div class="seg" id="seg">
-        <button type="button" data-k="1" aria-pressed="true">คลิปคาราโอเกะ</button>
-        <button type="button" data-k="0" aria-pressed="false">ทุกแบบ มีเสียงร้อง</button>
+        <button type="button" data-k="0" aria-pressed="true">ทุกแบบ มีเสียงร้อง</button>
+        <button type="button" data-k="1" aria-pressed="false">คลิปคาราโอเกะ</button>
       </div>
     </div>
     <div id="suggest"><h2>ลองค้นดู</h2><div class="chips" id="chips"></div></div>
@@ -246,7 +247,7 @@ button:active:not(:disabled) { opacity: .6; }
 
     <h2>คำร้อง</h2>
     <div class="list">
-      <div class="cell"><div>แสดงคำร้องบนจอ</div><button class="tg" id="tLyrics" role="switch" aria-label="แสดงคำร้องบนจอ"></button></div>
+      <div class="cell"><div>แสดงคำร้องบนจอ<small>ปิดแล้วมีผลเฉพาะเพลงนี้</small></div><button class="tg" id="tLyrics" role="switch" aria-label="แสดงคำร้องบนจอ"></button></div>
       <div class="cell"><div>จังหวะคำร้อง<small>− เร็วขึ้น, + ช้าลง</small></div>
         <div class="step"><button data-off="-0.5" aria-label="คำร้องเร็วขึ้นครึ่งวินาที"><svg class="i"><use href="#minus"/></svg></button><b id="offV"></b><button data-off="0.5" aria-label="คำร้องช้าลงครึ่งวินาที"><svg class="i"><use href="#plus"/></svg></button></div></div>
       <form class="cell" id="lyForm"><input type="text" id="lyQ" placeholder="คำร้องผิดเพลง? พิมพ์ชื่อเพลงเพื่อค้นใหม่" aria-label="ค้นหาคำร้องเอง" enterkeyhint="search"><button class="round" aria-label="ค้นหาคำร้อง"><svg class="i"><use href="#search"/></svg></button></form>

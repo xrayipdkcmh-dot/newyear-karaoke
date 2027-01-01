@@ -14,6 +14,8 @@ const { align } = require('./sync');
 const { parseCaptions, syncToCaptions } = require('./captions');
 const { fixThai, tidy } = require('./thai');
 const { createGuestLink } = require('./guest');
+const { createLog } = require('./log');
+const { pickClips, rightLength, MAX_SECONDS } = require('./clips');
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`\n⚠️ Node.js ${process.versions.node} เก่าเกินไป กรุณาติดตั้งเวอร์ชัน LTS ล่าสุดจาก https://nodejs.org\n`);
@@ -26,6 +28,15 @@ const CACHE_DIR = path.join(ROOT, 'cache');
 const BIN_DIR = path.join(ROOT, 'bin');
 fs.mkdirSync(CACHE_DIR, { recursive: true });
 fs.mkdirSync(BIN_DIR, { recursive: true });
+const sleep = ms => new Promise(ok => setTimeout(ok, ms));
+
+// ---------- บันทึกเหตุการณ์ (log.js) ----------
+const log = createLog(path.join(ROOT, 'logs'));
+for (const [name, kind] of [['warn', 'เตือน'], ['error', 'ผิดพลาด']]) {   // ข้อผิดพลาดที่ขึ้นหน้าต่างดำ เก็บลงไฟล์ด้วย
+  const print = console[name];
+  console[name] = (...a) => { print.apply(console, a); log(kind, a.map(x => x && x.stack || x).join(' ')); };
+}
+process.on('uncaughtExceptionMonitor', e => log('แอปล่ม', e && e.stack || e));
 
 const app = express();
 const server = http.createServer(app);
@@ -54,9 +65,17 @@ function lanAddresses() {
   return out;
 }
 function remoteUrl() {
-  const host = process.env.PUBLIC_HOST || (lanAddresses()[0] || { address: 'localhost' }).address;
-  return `http://${host}:${PORT}/remote`;
+  lastHost = (lanAddresses()[0] || { address: lastHost }).address;            // Wi-Fi หลุดชั่วคราว ใช้ที่อยู่เดิมไปก่อน
+  return `http://${process.env.PUBLIC_HOST || lastHost}:${PORT}/remote`;
 }
+let lastHost = 'localhost', shownUrl = null, tickAt = Date.now();
+setInterval(() => {
+  const url = remoteUrl(), gap = Date.now() - tickAt;
+  tickAt = Date.now();
+  if (gap > 30e3) log('เครื่องพัก', `เครื่องหยุดไป ${Math.round(gap / 60e3)} นาที เพิ่งตื่น`);
+  if (shownUrl && url !== shownUrl) { log('เครือข่าย', `เปลี่ยนเป็น ${url}`); io.emit('guest'); }   // จอหลักมาอ่าน QR ใหม่
+  shownUrl = url;
+}, Number(process.env.NET_POLL) || 5000).unref();
 const isThisPC = req => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
 app.get('/api/info', async (req, res) => {
   const url = remoteUrl(), guest = isThisPC(req) ? link.info() : { state: 'off' };   // รหัสเข้างานขึ้นเฉพาะจอหลักบนคอมเครื่องนี้
@@ -78,17 +97,32 @@ app.get('/api/search', search);
 async function search(req, res) {
   let q = String(req.query.q || '').trim().slice(0, 120);
   if (!q) return res.json([]);
+  const asked = q;
   if (req.query.karaoke === '1' && !/karaoke|คาราโอเกะ/i.test(q)) q += ' คาราโอเกะ karaoke';
   try {
-    const r = await yts(q);
-    res.json((r.videos || []).slice(0, 25).map(v => ({
-      videoId: v.videoId, title: v.title, author: v.author && v.author.name,
-      duration: v.timestamp, seconds: v.seconds, thumb: `https://i.ytimg.com/vi/${v.videoId}/mqdefault.jpg`,
-    })));
+    let found = await youtube(q), r = pickClips(found, asked);
+    for (const extra of [' official mv', /\p{Script=Thai}/u.test(asked) ? ' เนื้อเพลง' : ' lyrics']) {   // เหลือน้อยหลังตัดคลิปแสดงสดและคลิปยาว ค้นเพิ่มแบบเจาะจง
+      if (!r.few) break;
+      found = found.concat(await youtube(asked + extra).catch(() => [])); r = pickClips(found, asked);
+    }
+    log('ค้นหา', `${q} | เจอ ${found.length} แสดง ${r.clips.length}`);
+    res.json(r.clips.slice(0, 25));
   } catch (e) {
-    console.error('search error', e.message);
+    console.error('search error', q, e.message);
     res.status(500).json({ error: 'ค้นหาไม่สำเร็จ ลองใหม่อีกครั้ง' });
   }
+}
+const searched = new Map();     // คำเดิมภายใน 30 นาทีใช้ผลเดิม ตอบเร็วและไม่ถาม YouTube ถี่จนโดนบล็อก
+async function youtube(q) {
+  const key = q.toLowerCase(), old = searched.get(key);
+  if (old && Date.now() - old.at < 30 * 60e3) return old.list;
+  const r = await yts(q).catch(() => sleep(1000).then(() => yts(q)));          // สะดุดครั้งเดียวไม่ต้องให้คนกดใหม่
+  const list = (r.videos || []).map(v => ({
+    videoId: v.videoId, title: v.title, author: v.author && v.author.name,
+    duration: v.timestamp, seconds: v.seconds, thumb: `https://i.ytimg.com/vi/${v.videoId}/mqdefault.jpg`,
+  }));
+  if (list.length) { searched.delete(key); searched.set(key, { at: Date.now(), list }); if (searched.size > 300) searched.delete(searched.keys().next().value); }
+  return list;
 }
 
 // ---------- เนื้อร้องซิงค์ (LRCLIB) ----------
@@ -102,8 +136,38 @@ function cleanTitle(t) {
 }
 async function fetchJson(url) {
   const r = await fetch(url, { headers: { 'User-Agent': 'NewYearKaraoke/1.0' }, signal: AbortSignal.timeout(10000) });
-  if (!r.ok) throw new Error('HTTP ' + r.status);
+  if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, wait: Number(r.headers.get('retry-after')) || 0 });
   return r.json();
+}
+// LRCLIB ปฏิเสธเมื่อค้นถี่ (429) จึงค้นได้ทันที 6 ครั้ง แล้วเว้นครั้งละ 0.7 วิ ไม่สำเร็จให้ลองใหม่
+const LRCLIB = process.env.LRCLIB || 'https://lrclib.net';
+const lrcFound = new Map();
+let lrcSlots = 6, lrcAt = Date.now(), lrcRest = 0;
+async function lrcTurn() {
+  for (;;) {
+    const now = Date.now();
+    lrcSlots = Math.min(6, lrcSlots + (now - lrcAt) / 700); lrcAt = now;
+    if (now >= lrcRest && lrcSlots >= 1) { lrcSlots--; return; }
+    await sleep(100);
+  }
+}
+function lrcSearch(q) {
+  if (!lrcFound.has(q)) {
+    const p = (async () => {
+      for (let n = 0; ; n++) {
+        await lrcTurn();
+        try { const list = await fetchJson(LRCLIB + '/api/search?q=' + encodeURIComponent(q)); return Array.isArray(list) ? list : []; }
+        catch (e) {
+          if (n >= 2) throw e;
+          if (e.status === 429) lrcRest = Date.now() + Math.min(30, e.wait || 3 * (n + 1)) * 1000;
+          else await sleep(1000);
+        }
+      }
+    })();
+    lrcFound.set(q, p);
+    p.catch(() => lrcFound.delete(q));
+  }
+  return lrcFound.get(q);
 }
 // ชื่อเพลงที่เจอต้องอยู่ในชื่อคลิปจริง ไม่งั้นจะได้คำร้องของเพลงอื่น
 const norm = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
@@ -115,10 +179,24 @@ function sameSong(trackName, title, artistName) {
   return names.map(norm).some(n => n.length > 1 && clip.includes(n));
 }
 // คืนคำร้องที่เป็นไปได้ทุกชุด เรียงจากที่น่าจะตรงที่สุด (จำผลไว้ เพราะจอหลักถามซ้ำระหว่างรอปรับเวลา)
-const sheetCache = new Map();
-async function findSheets(title, author, seconds, customQuery) {
-  const key = [title, author, seconds, customQuery].join('|');
-  if (sheetCache.has(key)) return sheetCache.get(key);
+// ค้นไม่สำเร็จ (เน็ตสะดุด) ใช้ชุดที่ได้ไปก่อน แล้วค้นใหม่เป็นระยะ ไม่เกิน 5 ครั้ง ครบแล้วพัก 10 นาที
+const sheetCache = new Map(), looking = new Map(), lookFails = new Map();
+const LOOK_AGAIN = [5e3, 15e3, 30e3, 60e3, 600e3];
+const sheetKey = (title, author, seconds, q) => [title, author, seconds, q].join('|');
+const lookingStill = key => { const f = lookFails.get(key); return !!f && f.n < LOOK_AGAIN.length; };
+function findSheets(...args) {
+  const key = sheetKey(...args), f = lookFails.get(key);
+  if (sheetCache.has(key)) return Promise.resolve(sheetCache.get(key));
+  if (f && Date.now() < f.at) return Promise.resolve(f.sheets);
+  if (!looking.has(key)) looking.set(key, searchSheets(...args).then(({ sheets, failed }) => {
+    if (!failed) { sheetCache.set(key, sheets); lookFails.delete(key); return sheets; }
+    const n = (f && f.n < LOOK_AGAIN.length ? f.n : 0) + 1;
+    lookFails.set(key, { n, at: Date.now() + LOOK_AGAIN[n - 1], sheets });
+    return sheets;
+  }).finally(() => looking.delete(key)));
+  return looking.get(key);
+}
+async function searchSheets(title, author, seconds, customQuery) {
   const queries = [];
   const ct = cleanTitle(title), head = cleanTitle(String(title || '').split(/[|｜]/)[0]);   // หลังขีด | มักเป็นชื่อค่ายหรือชื่ออังกฤษ
   for (const t of [head, ct]) {
@@ -130,7 +208,7 @@ async function findSheets(title, author, seconds, customQuery) {
   if (ct && author) queries.push(`${ct} ${String(author).replace(/official|vevo|channel|- topic/gi, '')}`.trim());
   let failed = false;
   const search = async q => {
-    try { const list = await fetchJson('https://lrclib.net/api/search?q=' + encodeURIComponent(q)); return Array.isArray(list) ? list : []; }
+    try { return await lrcSearch(q); }
     catch (e) { failed = true; console.warn('lyrics error', q, e.message); return []; }
   };
   const inClip = a => norm(a).length > 1 && norm(title + ' ' + (author || '')).includes(norm(a));   // ศิลปินตรงกับชื่อคลิป
@@ -153,8 +231,7 @@ async function findSheets(title, author, seconds, customQuery) {
       ...fixThai(x.syncedLyrics ? parseLrc(x.syncedLyrics) : String(x.plainLyrics).split('\n').map(text => ({ time: null, text: withoutTranslation(text.replace(/\[[^\]]*\]/g, '')) }))),
     }));
   if (sheets.some(s => s.synced && !s.broken)) sheets = sheets.filter(s => !s.broken);
-  if (!failed) sheetCache.set(key, sheets);
-  return sheets;
+  return { sheets, failed };
 }
 // บางชุดใส่คำแปลหรือคำอ่านมาด้วย เอาเฉพาะคำที่ร้องจริง
 const SCRIPTS = { th: /\p{Script=Thai}/u, ko: /\p{Script=Hangul}/u, ja: /[\p{Script=Hiragana}\p{Script=Katakana}]/u, zh: /\p{Script=Han}/u, en: /\p{Script=Latin}/u };
@@ -192,17 +269,20 @@ function parseLrc(lrc) {
 }
 app.get('/api/lyrics', async (req, res) => {
   const { id, title, author, q } = req.query;
-  const sheets = await findSheets(title, author, Number(req.query.seconds) || 0, q);
+  const seconds = Number(req.query.seconds) || 0;
+  const sheets = await findSheets(title, author, seconds, q);
+  const again = lookingStill(sheetKey(title, author, seconds, q));       // ค้นไม่สำเร็จ กำลังจะค้นใหม่
+  const reply = r => { r.pending = r.pending || again; noteLyrics(id, title, r); res.json(r); };
   let synced = sheets.filter(s => s.synced);
   const caps = VALID_ID.test(id) && !KARAOKE_CLIP.test(title) ? captionsFor(id, songLanguage(sheets, title)) : { done: true, tracks: [] };
   // ไม่มีในคลังเนื้อเพลง หรือที่มีอยู่เสีย แต่เจ้าของคลิปใส่ซับไว้: ใช้ซับเป็นเนื้อร้อง
   const own = !q && (!synced.length || synced[0].broken) && caps.done && captionSheet(caps, title);
-  if (own && synced.length) return res.json({ ...own, found: true, aligned: 'captions', pending: false });
+  if (own && synced.length) return reply({ ...own, found: true, aligned: 'captions', pending: false });
   if (!synced.length) {
     const placed = sheets.length && caps.tracks.length ? syncToText(caps, sheets) : null;   // มีเนื้อร้องแต่ไม่มีเวลา ใช้เวลาจากซับ
-    if (placed) return res.json({ ...placed, synced: true, found: true, mismatch: false, pending: false });
-    if (own) return res.json({ ...own, found: true, aligned: 'captions', pending: false });
-    return res.json({ ...(sheets[0] || { lines: [] }), found: sheets.length > 0, pending: !caps.done });
+    if (placed) return reply({ ...placed, synced: true, found: true, mismatch: false, pending: false });
+    if (own) return reply({ ...own, found: true, aligned: 'captions', pending: false });
+    return reply({ ...(sheets[0] || { lines: [] }), found: sheets.length > 0, pending: !caps.done });
   }
   const byText = caps.tracks.length ? syncToText(caps, synced) : null;
   const j = VALID_ID.test(id) ? aiJob(id) : null;
@@ -210,9 +290,15 @@ app.get('/api/lyrics', async (req, res) => {
   // มีซับ: ใช้เวลาจากซับ แล้วให้เสียงร้องช่วยปรับละเอียด ถ้าเสียงบอกต่างจากซับมากแปลว่าเสียงเดาผิด
   const byVoice = j && syncToVoice(j, byText ? [byText] : synced, q);
   const fixed = byVoice && (!byText || byVoice.shifts.every(x => Math.abs(x) <= 1)) ? { ...(byText || synced[byVoice.index]), lines: byVoice.lines, aligned: 'voice' } : byText;
-  if (fixed) return res.json({ ...fixed, found: true, mismatch: false, pending });
-  res.json({ ...sheets[0], found: true, pending });
+  if (fixed) return reply({ ...fixed, found: true, mismatch: false, pending });
+  reply({ ...sheets[0], found: true, pending });
 });
+let lyricsNote = '';
+function noteLyrics(id, title, r) {
+  const how = !r.found ? 'ไม่พบ' : !r.synced ? 'ไม่ขึ้น ไม่มีเวลากำกับ' : r.mismatch ? 'ไม่ขึ้น ความยาวไม่ตรงคลิป' : `ขึ้นแล้ว เวลาจาก${r.aligned === 'voice' ? 'เสียงร้อง' : r.aligned ? 'ซับ' : 'คลังเนื้อเพลง'}`;
+  const note = `${title} [${id}] | ${how}${r.found ? ` | ${r.trackName} - ${r.artistName}` : ''}${r.pending ? ' | กำลังหาต่อ' : ''}`;
+  if (note !== lyricsNote) log('เนื้อเพลง', lyricsNote = note);
+}
 
 // ---------- ซับ (CC) ของคลิป: ใช้บอกเวลาคำร้อง และใช้เป็นเนื้อร้องเมื่อคลังเนื้อเพลงไม่มีเพลงนี้ ----------
 function songLanguage(sheets, title) {
@@ -232,9 +318,25 @@ function captionsFor(id, lang) {
   if (!captions.has(key)) {
     const c = { done: false, own: false, tracks: [] };
     captions.set(key, c);
-    fetchCaptions(id, lang, c).catch(e => console.warn('โหลดซับไม่สำเร็จ', id, e.message)).finally(() => { c.done = true; });
+    keepTrying('โหลดซับ', id, () => fetchCaptions(id, lang, c)).catch(() => { c.failed = true; }).finally(() => { c.done = true; });
   }
   return captions.get(key);
+}
+// โหลดไม่สำเร็จ ลองใหม่เองเท่าที่เพลงนั้นยังเล่นอยู่หรือใกล้ถึงคิว
+const RETRY = (process.env.RETRY_MS || '15000,45000,120000').split(',').map(Number);
+const nearSongs = () => [state.current, ...state.queue.slice(0, 3)].filter(Boolean);
+async function keepTrying(what, id, run) {
+  const wanted = () => nearSongs().some(s => s.videoId === id);
+  for (let n = 0; ; n++) {
+    try { return await run(); }
+    catch (e) {
+      const more = n < RETRY.length && wanted();
+      console.warn(`${what}ไม่สำเร็จ`, id, e.message, more ? `| ลองใหม่ใน ${RETRY[n] / 1000} วิ` : '');
+      if (!more) throw e;
+      await sleep(RETRY[n]);
+      if (!wanted()) throw e;
+    }
+  }
 }
 async function fetchCaptions(id, lang, c) {
   const read = auto => {
@@ -247,12 +349,14 @@ async function fetchCaptions(id, lang, c) {
   await Promise.resolve(downloads.get(id)).catch(() => {});   // ให้เสียงเพลงได้โหลดก่อน
   const bin = await ensureYtdlp();
   // ซับที่เจ้าของคลิปใส่เองก่อน ถ้าไม่มีจึงใช้ซับที่ YouTube ฟังเอง (-orig = ภาษาที่ร้องจริง ไม่ใช่คำแปลอัตโนมัติ)
+  let failed = null;
   for (const auto of [false, true]) {
     await runYtdlp(bin, ['--js-runtimes', 'node:' + process.execPath, '--skip-download', '--no-playlist',
       auto ? '--write-auto-subs' : '--write-subs', '--sub-langs', auto ? lang + '-orig' : CAPTION_CODES[lang] || lang, '--sub-format', 'json3',
-      '-o', path.join(CACHE_DIR, '%(id)s.%(ext)s'), `https://www.youtube.com/watch?v=${id}`]).catch(e => console.warn('โหลดซับไม่สำเร็จ', id, e.message));
+      '-o', path.join(CACHE_DIR, '%(id)s.%(ext)s'), `https://www.youtube.com/watch?v=${id}`]).catch(e => { failed = e; });
     if (read(auto)) return;
   }
+  if (failed) throw failed;
 }
 function syncToText(caps, synced) {
   if (!caps.sync || caps.sync.sheets !== synced[0]) {
@@ -331,7 +435,7 @@ function downloadAudio(videoId) {
   if (hit) return Promise.resolve(hit);
   if (downloads.has(videoId)) return downloads.get(videoId);
   const p = (async () => {
-    const bin = await ensureYtdlp();
+    const bin = await ensureYtdlp(), t0 = Date.now();
     // YouTube ต้องใช้ตัวรัน JavaScript ช่วยถอดลิงก์เสียง จึงให้ yt-dlp ใช้ Node.js ตัวเดียวกับที่รันแอปนี้
     const args = ['--js-runtimes', 'node:' + process.execPath, '-f', 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio', '--no-playlist',
       '-o', path.join(CACHE_DIR, '%(id)s.%(ext)s'), `https://www.youtube.com/watch?v=${videoId}`];
@@ -344,6 +448,7 @@ function downloadAudio(videoId) {
     }
     const f = cachedAudio(videoId);
     if (!f) throw new Error('ไม่พบไฟล์เสียงหลังดาวน์โหลด');
+    log('โหลดเสียง', `${videoId} เสร็จใน ${Math.round((Date.now() - t0) / 1000)} วิ`);
     return f;
   })().finally(() => downloads.delete(videoId));
   downloads.set(videoId, p);
@@ -411,8 +516,8 @@ function startWorker(model, ffmpeg) {
     const j = ai.jobs.get(m.id);
     if (!j || j.complete) return;
     if (m.chunks) { j.chunks = m.chunks; j.done = Array(m.chunks).fill(0); j.env = Array(m.chunks * 250).fill(null); }
-    if (m.chunk !== undefined) { j.done[m.chunk] = 1; m.env.forEach((v, i) => { j.env[m.chunk * 250 + i] = v; }); j.ms = j.ms ? j.ms * 0.7 + m.ms * 0.3 : m.ms; }
-    if (m.complete) { fs.writeFileSync(voiceFile(m.id), JSON.stringify(j.env)); j.complete = true; pruneAI(); }
+    if (m.chunk !== undefined && j.chunks) { j.done[m.chunk] = 1; m.env.forEach((v, i) => { j.env[m.chunk * 250 + i] = v; }); j.ms = j.ms ? j.ms * 0.7 + m.ms * 0.3 : m.ms; }
+    if (m.complete) { fs.writeFileSync(voiceFile(m.id), JSON.stringify(j.env)); j.complete = true; log('AI', `${m.id} แยกเสียงเสร็จใน ${Math.round((Date.now() - j.t0) / 1000)} วิ`); pruneAI(); }
     if (m.error) { j.error = m.error; console.warn('AI error', m.id, m.error); }
   });
   w.on('exit', () => {   // ล้มระหว่างงานให้เปิดใหม่ ถ้าล้มซ้ำๆ กลับไปใช้วิธีเดิม
@@ -423,11 +528,12 @@ function startWorker(model, ffmpeg) {
   });
 }
 const CHUNK_BYTES = (44100 * 5 + 2 * 2205) * 4;     // ต้องตรงกับ separate.js และ tv.js
-const MAX_AI_FILES = 40;                            // เพลงละราว 50 MB เก็บไว้ไม่เกินประมาณ 2 GB
+const MAX_AI_FILES = Number(process.env.MAX_AI_FILES) || 200;   // เพลงละราว 50 MB เก็บไว้ไม่เกินประมาณ 10 GB
+const MAX_AI_BYTES = Math.ceil(MAX_SECONDS / 5 + 2) * CHUNK_BYTES;      // ใหญ่กว่านี้คือคลิปยาวจากเวอร์ชันเก่า ไม่ใช้แล้ว
 function pruneAI() {
   const keep = new Set([state.current, ...state.queue].filter(Boolean).map(s => s.videoId + '.ai.pcm'));
-  const files = fs.readdirSync(CACHE_DIR).filter(n => n.endsWith('.ai.pcm')).map(n => ({ n, t: fs.statSync(path.join(CACHE_DIR, n)).mtimeMs })).sort((a, b) => b.t - a.t);
-  for (const { n } of files.slice(MAX_AI_FILES)) if (!keep.has(n)) { try { fs.unlinkSync(path.join(CACHE_DIR, n)); ai.jobs.delete(n.slice(0, 11)); } catch {} }
+  const files = fs.readdirSync(CACHE_DIR).filter(n => n.endsWith('.ai.pcm')).map(n => { const s = fs.statSync(path.join(CACHE_DIR, n)); return { n, t: s.mtimeMs, big: s.size > MAX_AI_BYTES }; }).sort((a, b) => b.t - a.t);
+  for (const { n } of files.filter((f, i) => f.big || i >= MAX_AI_FILES)) if (!keep.has(n)) { try { fs.unlinkSync(path.join(CACHE_DIR, n)); ai.jobs.delete(n.slice(0, 11)); } catch {} }
 }
 function aiJob(id) {
   let j = ai.jobs.get(id);
@@ -452,7 +558,8 @@ function syncToVoice(j, synced, q) {
   return j.sync.result;
 }
 const KARAOKE_CLIP = /karaoke|คาราโอเกะ|instrumental|backing track/i;   // มักไม่มีเสียงนักร้องให้จับเวลา
-function wantsAI(s) { return state.vocalCut || (state.lyricsOn && ai.state !== 'off' && !KARAOKE_CLIP.test(s.title)); }
+// เพลงที่มีเสียงร้องเตรียมไว้ทุกเพลง เพราะเนื้อเพลงเปิดเองทุกเพลง ส่วนคลิปคาราโอเกะทำเมื่อกดตัดเสียงเท่านั้น
+function wantsAI(s) { return (s === state.current && state.vocalCut) || (ai.state !== 'off' && !KARAOKE_CLIP.test(s.title)); }
 function voicePending(id) {
   const s = [state.current, ...state.queue].find(x => x && x.videoId === id), j = aiJob(id);
   return !!s && ai.state !== 'off' && wantsAI(s) && !noAudio.has(id) && !(j && (j.complete || j.error));
@@ -461,15 +568,18 @@ let playhead = { id: null, at: 0 };                  // จอหลักบอ
 function scheduleAI() {
   if (ai.state !== 'ready') return;
   const want = [];
-  for (const s of [state.current, ...state.queue.slice(0, 3)]) {
-    if (!s || !wantsAI(s) || want.some(w => w.id === s.videoId)) continue;
+  for (const s of nearSongs()) {
+    if (!wantsAI(s) || want.some(w => w.id === s.videoId)) continue;
     const file = cachedAudio(s.videoId);
     let j = aiJob(s.videoId);
     if (!file || (j && (j.complete || j.error))) continue;
-    if (!j) ai.jobs.set(s.videoId, j = { chunks: 0, done: [], complete: false });
+    if (!j) ai.jobs.set(s.videoId, j = { chunks: 0, done: [], complete: false, t0: Date.now() });
     want.push({ id: s.videoId, file, out: aiFile(s.videoId), at: s === state.current && playhead.id === s.videoId ? playhead.at : 0 });
   }
-  if (want.length) ai.worker.send({ jobs: want });
+  const keep = [state.current, ...state.queue].filter(Boolean).map(s => s.videoId);
+  let dropped = 0;
+  for (const [id, j] of ai.jobs) if (!j.complete && !keep.includes(id)) { ai.jobs.delete(id); dropped++; if (!j.error) log('AI', `${id} เลิกทำ เพลงออกจากคิวแล้ว`); }
+  if (want.length || dropped) ai.worker.send({ jobs: want, keep });
 }
 app.get('/api/ai/:id/status', (req, res) => {
   const { id } = req.params, at = Number(req.query.at) || 0;
@@ -496,106 +606,173 @@ app.get('/api/ai/:id/:chunk', (req, res) => {
 });
 
 // ---------- สถานะปาร์ตี้ (คิวเพลง) ----------
-let nextId = 1;
+let nextId = Date.now();     // ไม่ซ้ำกับรอบก่อน จอหลักที่เปิดค้างไว้จะได้แยกเพลงถูก
 const state = {
   queue: [],          // [{id, videoId, title, author, duration, seconds, thumb, singer}]
   current: null,      // เพลงที่กำลังเล่น
   playing: false,
   volume: 80,
-  vocalCut: false,    // ตัดเสียงนักร้อง
-  musicLevel: 100,    // % ความดังดนตรีตอนตัดเสียงร้อง (0-400) ตัดเสียงกลางแล้วเพลงมักเบาลงมาก จึงเร่งได้ถึง 4 เท่า
-  lyricsOn: true,
+  ...songDefaults(),
+  // vocalCut ตัดเสียงนักร้อง, lyricsOn แสดงคำร้อง
+  // musicLevel: % ความดังดนตรีตอนตัดเสียงร้อง (0-400) ตัดเสียงกลางแล้วเพลงมักเบาลงมาก จึงเร่งได้ถึง 4 เท่า
   sideOpen: true,     // แถบ QR/คิวทางขวาของจอใหญ่ (false = ยุบไว้ เพลงเต็มจอ)
-  lyricsOffset: 0,    // วินาที (+ = คำร้องมาช้าลง)
-  lyricsQuery: null,  // ค้นเนื้อร้องเอง
+  // lyricsOffset: วินาที (+ = คำร้องมาช้าลง), lyricsQuery: ค้นเนื้อร้องเอง
   history: [],
 };
+// ตั้งใหม่ทุกครั้งที่ขึ้นเพลง ใครกดผิดจะได้ไม่ค้างไปเพลงของคนอื่น
+function songDefaults() { return { vocalCut: false, musicLevel: 100, lyricsOn: true, lyricsOffset: 0, lyricsQuery: null }; }
+
+// ---------- จำคิวไว้ในเครื่อง ปิดแอปหรือแอปล่มแล้วเปิดใหม่ร้องต่อได้ ----------
+const PARTY = path.join(CACHE_DIR, 'party.json');
+const KEEP_MS = 12 * 3600e3;                         // เก่ากว่านี้ถือว่าเป็นงานก่อน เริ่มคิวใหม่
+let saving = null;
+function saveParty() {
+  clearTimeout(saving); saving = null;
+  try { fs.writeFileSync(PARTY + '.tmp', JSON.stringify({ savedAt: Date.now(), state: { ...state, history: state.history.slice(0, 15) } })); fs.renameSync(PARTY + '.tmp', PARTY); }
+  catch (e) { console.warn('บันทึกคิวไม่สำเร็จ', e.message); }
+}
+function restoreParty() {
+  let p;
+  try { p = JSON.parse(fs.readFileSync(PARTY, 'utf8')); } catch { return; }
+  if (!p || !p.state || !(Date.now() - p.savedAt < KEEP_MS)) return;
+  const song = s => !!s && VALID_ID.test(s.videoId) && Number.isFinite(s.id) && rightLength(s.seconds), old = p.state;
+  const list = l => Array.isArray(l) ? l.filter(song) : [];
+  for (const k of Object.keys(state)) if (typeof old[k] === typeof state[k] && !['queue', 'history', 'current'].includes(k)) state[k] = old[k];
+  Object.assign(state, { queue: list(old.queue), history: list(old.history), current: song(old.current) ? old.current : null });
+  if (!state.current) { Object.assign(state, songDefaults()); state.current = state.queue.shift() || null; state.playing = !!state.current; }
+  if (state.current) log('คิว', `เอาคิวจากรอบก่อนกลับมา: ${state.current.title} และอีก ${state.queue.length} เพลง`);
+}
 function publicState() { return { ...state, history: state.history.slice(0, 15) }; }
 const toAll = (ev, data) => { io.emit(ev, data); link.emit(ev, data); };   // ทั้งเครื่องใน Wi-Fi และแขกที่เข้าทางลิงก์ออนไลน์
-function broadcast() { toAll('state', publicState()); prefetch(); }
-// เตรียมเสียงเพลงปัจจุบันและเพลงถัดไปล่วงหน้า เพื่อตัดเสียงร้องหรือปรับเวลาคำร้อง (ลองเพลงละครั้ง ไม่วนซ้ำเมื่อพลาด)
-const prefetched = new Set(), noAudio = new Set();
+function broadcast() { toAll('state', publicState()); saving = saving || setTimeout(saveParty, 200); prefetch(); }
+// เตรียมเสียงเพลงปัจจุบันและเพลงถัดไปล่วงหน้า เพื่อตัดเสียงร้องหรือปรับเวลาคำร้อง
+const prefetched = new Map(), noAudio = new Set();    // prefetched: videoId -> รอบที่เตรียม, noAudio: ลองครบแล้วยังโหลดไม่ได้
 function prefetch() {
-  for (const s of [state.current, ...state.queue.slice(0, 3)]) {
-    if (!s || !wantsAI(s) || prefetched.has(s.videoId)) continue;
-    prefetched.add(s.videoId);
-    downloadAudio(s.videoId).then(scheduleAI, () => noAudio.add(s.videoId));
-    if (!KARAOKE_CLIP.test(s.title)) findSheets(s.title, s.author, s.seconds).then(l => captionsFor(s.videoId, songLanguage(l, s.title))).catch(() => {});
+  const near = new Set(nearSongs().map(s => s.videoId));
+  for (const id of prefetched.keys()) if (!near.has(id)) { prefetched.delete(id); noAudio.delete(id); }   // กลับเข้าคิวเมื่อไรเริ่มลองใหม่
+  for (const [key, c] of captions) if (c.failed && !near.has(key.slice(0, 11))) captions.delete(key);
+  for (const s of nearSongs()) {
+    const id = s.videoId;
+    if (!wantsAI(s) || prefetched.has(id)) continue;
+    const round = {};
+    prefetched.set(id, round);
+    keepTrying('โหลดเสียง', id, () => downloadAudio(id)).then(scheduleAI, () => { if (prefetched.get(id) === round) noAudio.add(id); });
+    if (!KARAOKE_CLIP.test(s.title)) findSheets(s.title, s.author, s.seconds).then(l => captionsFor(id, songLanguage(l, s.title))).catch(() => {});
   }
   scheduleAI();
 }
-function playNextFromQueue() {
-  if (state.current) state.history.unshift(state.current);
+const label = s => `${s.title} [${s.videoId}] โดย ${s.singer}`;
+function playNextFromQueue(why) {
+  if (state.current) { state.history.unshift(state.current); log('จบเพลง', `${label(state.current)} | ${why}`); }
+  state.history.length = Math.min(state.history.length, 15);
   state.current = state.queue.shift() || null;
   state.playing = !!state.current;
-  state.lyricsOffset = 0;
-  state.lyricsQuery = null;
+  Object.assign(state, songDefaults());
   broadcast();
-  if (state.current) toAll('toast', `🎤 ถึงคิว ${state.current.singer}: ${state.current.title}`);
+  if (state.current) {
+    log('ขึ้นเพลง', `${label(state.current)} | ${state.current.seconds} วิ | เหลือในคิว ${state.queue.length}`);
+    toAll('toast', `🎤 ถึงคิว ${state.current.singer}: ${state.current.title}`);
+  }
 }
 const MAX_QUEUE = 100;
 function clampStr(s, n) { return String(s || '').slice(0, n); }
 
 function onSocket(socket, guest) {
+  const auth = socket.handshake.auth || {};
+  let name = clampStr(auth.name, 30);
+  const via = guest ? 'ออนไลน์' : auth.page === 'tv' ? 'จอหลัก' : 'Wi-Fi';
+  const who = () => via === 'จอหลัก' ? via : `${name || 'ไม่ระบุชื่อ'} (${via})`;
+  const did = (what, text = '') => log('กด', `${who()} ${what} ${text}`);
   // ข้อมูลผิดรูปแบบจากเครื่องใดเครื่องหนึ่งต้องไม่ทำให้ทั้งปาร์ตี้ล่ม
   const on = (ev, fn) => socket.on(ev, data => { try { fn(data); } catch (e) { console.warn('คำสั่งผิดรูปแบบ', ev, e.message); } });
   socket.emit('state', publicState());
+  log('เข้า', who());
+  socket.on('disconnect', why => log('ออก', `${who()} ${why}`));
+  on('me', n => { name = clampStr(n, 30); });
 
   on('add', ({ song, singer, playNext } = {}) => {
     if (!song || !VALID_ID.test(song.videoId)) return;
+    const seconds = Number(song.seconds) || 0;
+    if (!(seconds > 0 && seconds <= MAX_SECONDS)) { did('เพิ่มไม่ได้ คลิปยาวเกิน', clampStr(song.title, 200)); return socket.emit('toast', `เพิ่มได้เฉพาะคลิปที่ยาวไม่เกิน ${MAX_SECONDS / 60} นาที`); }
     if (state.queue.length >= MAX_QUEUE) return socket.emit('toast', 'คิวเต็มแล้ว รอให้ร้องไปก่อนสักสองสามเพลงนะ');
     const item = {
       id: nextId++, videoId: song.videoId, title: clampStr(song.title, 200), author: clampStr(song.author, 100),
-      duration: clampStr(song.duration, 12), seconds: Number(song.seconds) || 0,
+      duration: clampStr(song.duration, 12), seconds,
       thumb: `https://i.ytimg.com/vi/${song.videoId}/mqdefault.jpg`, singer: clampStr(singer, 30) || 'ไม่ระบุชื่อ',
     };
+    did(playNext ? 'แทรกเพลง' : 'เพิ่มเพลง', label(item));
     if (playNext) state.queue.unshift(item); else state.queue.push(item);
     if (!state.current) playNextFromQueue(); else broadcast();
     socket.emit('toast', state.current === item ? 'เริ่มเล่นเพลงของคุณแล้ว' : playNext ? 'แทรกเป็นเพลงถัดไปแล้ว' : `เพิ่มเข้าคิวแล้ว (ลำดับที่ ${state.queue.indexOf(item) + 1})`);
   });
-  on('remove', id => { state.queue = state.queue.filter(s => s.id !== id); broadcast(); });
+  on('remove', id => {
+    const s = state.queue.find(s => s.id === id);
+    if (!s) return;
+    did('ลบเพลง', label(s));
+    state.queue = state.queue.filter(x => x !== s); broadcast();
+  });
   on('move', ({ id, dir } = {}) => {
     const i = state.queue.findIndex(s => s.id === id);
     if (i < 0) return;
     const [it] = state.queue.splice(i, 1);
     const j = dir === 'top' ? 0 : dir === 'up' ? Math.max(0, i - 1) : dir === 'down' ? Math.min(state.queue.length, i + 1) : i;
     state.queue.splice(j, 0, it);
+    did('เลื่อนคิว', `${label(it)} จาก ${i + 1} เป็น ${j + 1}`);
     broadcast();
   });
-  on('skip', () => playNextFromQueue());
-  if (!guest) on('ended', currentId => { if (state.current && state.current.id === currentId) playNextFromQueue(); });
-  on('replay', () => { if (!state.current) return; state.playing = true; broadcast(); io.emit('command', { type: 'seek', to: 0 }); });
-  on('playpause', () => { if (state.current) { state.playing = !state.playing; broadcast(); } });
-  on('volume', v => { state.volume = Math.max(0, Math.min(100, Number(v) || 0)); broadcast(); });
-  on('vocalCut', on => {
-    state.vocalCut = !!on; broadcast();
+  on('skip', () => playNextFromQueue(`ข้ามโดย ${who()}`));
+  if (!guest) {
+    on('playError', code => { if (state.current) log('เล่นไม่ได้', `${label(state.current)} | YouTube แจ้ง ${clampStr(code, 20)}`); });
+    on('ended', currentId => { if (state.current && state.current.id === currentId) playNextFromQueue('เล่นจบ'); });
+  }
+  on('replay', () => { if (!state.current) return; did('ร้องใหม่'); state.playing = true; broadcast(); io.emit('command', { type: 'seek', to: 0 }); });
+  on('playpause', () => { if (state.current) { state.playing = !state.playing; did(state.playing ? 'เล่นต่อ' : 'หยุด'); broadcast(); } });
+  let volLog;
+  on('volume', v => {
+    state.volume = Math.max(0, Math.min(100, Number(v) || 0)); broadcast();
+    clearTimeout(volLog); volLog = setTimeout(() => did('ความดัง', state.volume), 1000);   // ลากแถบครั้งหนึ่งบันทึกบรรทัดเดียว
   });
-  on('musicLevel', step => { state.musicLevel = Math.max(0, Math.min(400, state.musicLevel + (Number(step) || 0))); broadcast(); });
-  on('sideOpen', on => { state.sideOpen = !!on; broadcast(); });
-  on('lyricsOn', on => { state.lyricsOn = !!on; broadcast(); });
-  on('lyricsOffset', d => { state.lyricsOffset = Math.round((state.lyricsOffset + (Number(d) || 0)) * 10) / 10; broadcast(); });
-  on('lyricsQuery', q => { state.lyricsQuery = clampStr(q, 120) || null; broadcast(); });
-  on('clearQueue', () => { state.queue = []; broadcast(); });
+  // มีผลเฉพาะเพลงที่กำลังเล่น รีโมทส่ง { on, id } มา ถ้าเพลงเปลี่ยนไปแล้วระหว่างกดให้ทิ้ง
+  const perSong = (ev, key, what) => on(ev, x => {
+    const c = state.current, o = x && typeof x === 'object' ? x : { on: x, id: c && c.id };
+    if (!c || o.id !== c.id) return;
+    state[key] = !!o.on; did(`${what} ${o.on ? 'เปิด' : 'ปิด'}`, label(c)); broadcast();
+  });
+  perSong('vocalCut', 'vocalCut', 'ตัดเสียงนักร้อง');
+  perSong('lyricsOn', 'lyricsOn', 'แสดงคำร้อง');
+  on('musicLevel', step => { if (!state.current) return; state.musicLevel = Math.max(0, Math.min(400, state.musicLevel + (Number(step) || 0))); did('เสียงดนตรี', state.musicLevel + '%'); broadcast(); });
+  on('sideOpen', on => { state.sideOpen = !!on; did('แถบคิว', on ? 'เปิด' : 'ยุบ'); broadcast(); });
+  on('lyricsOffset', d => { state.lyricsOffset = Math.round((state.lyricsOffset + (Number(d) || 0)) * 10) / 10; did('จังหวะคำร้อง', state.lyricsOffset); broadcast(); });
+  on('lyricsQuery', q => { state.lyricsQuery = clampStr(q, 120) || null; did('ค้นคำร้องเอง', state.lyricsQuery || ''); broadcast(); });
+  on('clearQueue', () => { did('ล้างคิว', `${state.queue.length} เพลง`); state.queue = []; broadcast(); });
   on('cheer', ({ emoji, from } = {}) => {
     const ok = ['🎉', '👏', '❤️', '🔥', '🥳', '🎆', '😂', '🍻', '😍', '💯'];
     // s1 ถึง s20 = สติ๊กเกอร์ใน public/stickers
-    if (ok.includes(emoji) || /^s([1-9]|1\d|20)$/.test(emoji)) io.emit('cheer', { emoji, from: clampStr(from, 30) });
+    if (ok.includes(emoji) || /^s([1-9]|1\d|20)$/.test(emoji)) { did('ส่งกำลังใจ', emoji); io.emit('cheer', { emoji, from: clampStr(from, 30) }); }
   });
 }
 io.on('connection', socket => onSocket(socket, false));
 const link = createGuestLink({
   publicDir: path.join(ROOT, 'public'), binDir: BIN_DIR, fetchChecked, search,
   onSocket: socket => onSocket(socket, true),
-  onChange: () => io.emit('guest'),                  // จอหลักมาอ่าน QR ใหม่จาก /api/info
+  onChange: i => { log('ลิงก์ออนไลน์', [i.state, i.url, i.error].filter(Boolean).join(' ')); io.emit('guest'); },   // จอหลักมาอ่าน QR ใหม่จาก /api/info
 });
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(0));   // ปิดหน้าต่างดำ
+process.on('exit', () => { if (listening) { saveParty(); log('ปิดแอป'); } });
+let listening = false;
 
 server.on('error', e => {
   if (e.code === 'EADDRINUSE') console.error(`\n⚠️ พอร์ต ${PORT} ถูกใช้อยู่ แอปอาจเปิดค้างไว้แล้ว ลองเข้า http://localhost:${PORT}/tv หรือปิดหน้าต่างเดิมก่อน\n`);
   else console.error(e);
   process.exit(1);
 });
-for (const n of fs.readdirSync(CACHE_DIR)) if (n.endsWith('.ai.pcm.part')) { try { fs.unlinkSync(path.join(CACHE_DIR, n)); } catch {} }   // งานค้างจากรอบก่อน
+for (const n of fs.readdirSync(CACHE_DIR)) if (/\.ai\.pcm\.part$|\.temp\.\w+$/.test(n)) { try { fs.unlinkSync(path.join(CACHE_DIR, n)); } catch {} }   // งานค้างจากรอบก่อน
+restoreParty();
 server.listen(PORT, '0.0.0.0', () => {
+  listening = true;
+  let version = ''; try { version = JSON.parse(fs.readFileSync(path.join(ROOT, '.version.json'), 'utf8')).commit.slice(0, 7); } catch {}
+  log('เปิดแอป', `เวอร์ชัน ${version || 'ไม่ทราบ'} | Node ${process.version} | หน่วยความจำว่าง ${Math.round(os.freemem() / 1e6)} จาก ${Math.round(os.totalmem() / 1e6)} MB | ${remoteUrl()}`);
+  pruneAI();
   setupAI();
   if (readSettings().guestLink) link.open();
   const url = remoteUrl();
