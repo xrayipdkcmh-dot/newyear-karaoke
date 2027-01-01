@@ -175,6 +175,8 @@ function render() {
   all('[data-music]').forEach(b => { const d = Number(b.dataset.music); b.disabled = !S.vocalCut || (d < 0 ? S.musicLevel <= 0 : S.musicLevel >= 400); });
   $('tFull').setAttribute('aria-checked', !S.sideOpen);
   $('tLyrics').setAttribute('aria-checked', S.lyricsOn);
+  $('lyHint').textContent = c && S.lyricsAuto ? 'ปิดไว้ให้ เพราะคลิปนี้มีเนื้อเพลงอยู่แล้ว กดเปิดได้' : 'มีผลเฉพาะเพลงนี้';
+  $('offHint').textContent = '− เร็วขึ้น, + ช้าลง' + (S.lyricsRough ? ' (เนื้อเลื่อนเอง ครั้งละ 4 วิ)' : '');
   $('offV').textContent = `${S.lyricsOffset > 0 ? '+' : ''}${S.lyricsOffset || 0} วิ`;
   $('bClear').disabled = !S.queue.length; $('bClear').style.opacity = S.queue.length ? '' : .4;
 }

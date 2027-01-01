@@ -13,9 +13,11 @@ const yts = require('yt-search');
 const { align } = require('./sync');
 const { parseCaptions, syncToCaptions } = require('./captions');
 const { fixThai, tidy } = require('./thai');
+const { norm, lyricQueries, sameSong, sameArtist, sameWords } = require('./songname');
 const { createGuestLink } = require('./guest');
 const { createLog } = require('./log');
-const { pickClips, rightLength, MAX_SECONDS } = require('./clips');
+const { roughTimes } = require('./rough');
+const { pickClips, hasLyrics, rightLength, MAX_SECONDS } = require('./clips');
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`\n⚠️ Node.js ${process.versions.node} เก่าเกินไป กรุณาติดตั้งเวอร์ชัน LTS ล่าสุดจาก https://nodejs.org\n`);
@@ -126,14 +128,6 @@ async function youtube(q) {
 }
 
 // ---------- เนื้อร้องซิงค์ (LRCLIB) ----------
-function cleanTitle(t) {
-  return String(t || '')
-    .replace(/\[[^\]]*\]|\([^)]*\)|【[^】]*】|「[^」]*」/g, ' ')
-    .replace(/\b(official|music\s*video|mv|m\/v|lyrics?(\s*video)?|audio|karaoke|hd|4k|instrumental|remaster(ed)?|ver|version|feat|ft)\b\.?|คาราโอเกะ|ซาวด์|คอร์ด|เนื้อเพลง/gi, ' ')
-    .replace(/[|｜•·~"“”]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
 async function fetchJson(url) {
   const r = await fetch(url, { headers: { 'User-Agent': 'NewYearKaraoke/1.0' }, signal: AbortSignal.timeout(10000) });
   if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, wait: Number(r.headers.get('retry-after')) || 0 });
@@ -169,15 +163,6 @@ function lrcSearch(q) {
   }
   return lrcFound.get(q);
 }
-// ชื่อเพลงที่เจอต้องอยู่ในชื่อคลิปจริง ไม่งั้นจะได้คำร้องของเพลงอื่น
-const norm = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
-function sameSong(trackName, title, artistName) {
-  let clip = norm(title);
-  // ชื่อเพลงที่ซ้ำกับชื่อศิลปิน (เช่นเพลง "INK" ของ Ink Waruntorn) ต้องมีอยู่นอกชื่อศิลปินด้วย ไม่งั้นตรงกับทุกเพลงของเขา
-  if (norm(artistName) && norm(artistName).includes(norm(trackName))) clip = clip.replace(norm(artistName), ' ');
-  const names = [trackName, cleanTitle(trackName), ...[...String(trackName || '').matchAll(/\(([^)]+)\)/g)].map(m => m[1])];
-  return names.map(norm).some(n => n.length > 1 && clip.includes(n));
-}
 // คืนคำร้องที่เป็นไปได้ทุกชุด เรียงจากที่น่าจะตรงที่สุด (จำผลไว้ เพราะจอหลักถามซ้ำระหว่างรอปรับเวลา)
 // ค้นไม่สำเร็จ (เน็ตสะดุด) ใช้ชุดที่ได้ไปก่อน แล้วค้นใหม่เป็นระยะ ไม่เกิน 5 ครั้ง ครบแล้วพัก 10 นาที
 const sheetCache = new Map(), looking = new Map(), lookFails = new Map();
@@ -196,42 +181,44 @@ function findSheets(...args) {
   }).finally(() => looking.delete(key)));
   return looking.get(key);
 }
+/* sure = ชื่อเพลงและศิลปินตรงกับคลิป ชุดที่ตรงแค่ชื่อเพลงอาจเป็นเพลงของคนอื่น ใช้ได้เมื่อซับของคลิปยืนยันเท่านั้น */
 async function searchSheets(title, author, seconds, customQuery) {
-  const queries = [];
-  const ct = cleanTitle(title), head = cleanTitle(String(title || '').split(/[|｜]/)[0]);   // หลังขีด | มักเป็นชื่อค่ายหรือชื่ออังกฤษ
-  for (const t of [head, ct]) {
-    if (!t) continue;
-    const parts = t.split(/\s+[-–]\s+/);
-    queries.push(t);
-    if (parts.length > 1) queries.push([...parts].reverse().join(' '), ...parts);
-  }
-  if (ct && author) queries.push(`${ct} ${String(author).replace(/official|vevo|channel|- topic/gi, '')}`.trim());
   let failed = false;
   const search = async q => {
     try { return await lrcSearch(q); }
     catch (e) { failed = true; console.warn('lyrics error', q, e.message); return []; }
   };
-  const inClip = a => norm(a).length > 1 && norm(title + ' ' + (author || '')).includes(norm(a));   // ศิลปินตรงกับชื่อคลิป
-  const score = x => (x.syncedLyrics ? 1000 : 0) + (inClip(x.artistName) ? 500 : 0) - (seconds && x.duration ? Math.min(400, Math.abs(x.duration - seconds)) : 0);
-  let list = [], custom = false;
+  const usable = x => x.syncedLyrics || x.plainLyrics;
+  let list = [];
   if (customQuery) {                                  // ค้นเอง: เชื่อเพลงแรกที่เจอ แล้วเลือกเฉพาะเวอร์ชันอื่นของเพลงเดียวกัน
-    list = await search(customQuery);
-    custom = list.length > 0;
-    const top = [...list].sort((a, b) => !!b.syncedLyrics - !!a.syncedLyrics)[0];
-    if (top) list = list.filter(x => norm(x.artistName) === norm(top.artistName) && sameSong(x.trackName, top.trackName));
+    const found = (await search(customQuery)).filter(usable), top = [...found].sort((a, b) => !!b.syncedLyrics - !!a.syncedLyrics)[0];
+    if (top) list = found.filter(x => norm(x.artistName) === norm(top.artistName) && sameSong(x.trackName, top.trackName)).map(x => ({ ...x, sure: true, exact: 2 }));
   }
-  if (!list.length) list = (await Promise.all([...new Set(queries)].map(search))).flat().filter(x => sameSong(x.trackName, title, x.artistName));
-  if (!custom) list = originalOnly(list, title);
-  const seen = new Set();
-  let sheets = list.filter(x => (x.syncedLyrics || x.plainLyrics) && !seen.has(x.syncedLyrics || x.id) && seen.add(x.syncedLyrics || x.id))
-    .sort((a, b) => score(b) - score(a)).slice(0, 8).map(x => ({
-      synced: !!x.syncedLyrics, trackName: x.trackName, artistName: x.artistName,
+  const custom = list.length > 0;
+  if (!custom) {
+    const { first, more } = lyricQueries(title, author), seen = new Set();
+    const ask = async queries => list.push(...(await Promise.all(queries.map(search))).flat().filter(x => usable(x) && !seen.has(x.id) && seen.add(x.id))
+      .map(x => ({ ...x, exact: sameSong(x.trackName, title, x.artistName), sure: sameArtist(x.artistName, title, author, x.trackName) })).filter(x => x.exact));
+    await ask(first);
+    if (!list.some(x => x.sure && x.syncedLyrics)) await ask(more);
+    list = originalOnly(list, title);
+    if (list.some(x => x.sure && x.exact === 2)) list = list.filter(x => x.exact === 2);      // มีชื่อที่ตรงพอดี ไม่เอาเพลงอื่นของศิลปินเดียวกันที่ชื่อสั้นกว่า
+  }
+  const score = x => (x.sure ? 2000 : 0) + (x.syncedLyrics ? 1000 : 0) - (seconds && x.duration ? Math.min(400, Math.abs(x.duration - seconds)) : 0);
+  const same = new Set();
+  let sheets = list.sort((a, b) => score(b) - score(a))          // เรียงก่อนตัดซ้ำ เนื้อเดียวกันมีหลายความยาว เอาอันที่ใกล้คลิป
+    .filter(x => !same.has(x.syncedLyrics || x.id) && same.add(x.syncedLyrics || x.id)).slice(0, 12).map(x => ({
+      synced: !!x.syncedLyrics, trackName: x.trackName, artistName: x.artistName, sure: x.sure,
       // ความยาวต่างจากคลิปมาก แปลว่าคลิปมีช่วงนำหรือตัดต่อ ถ้ายังไม่ได้ปรับเวลาจะไม่ตรง (ถ้าค้นเองให้เชื่อคนค้น)
       mismatch: !custom && !!seconds && !!x.duration && Math.abs(x.duration - seconds) > 8,
       ...fixThai(x.syncedLyrics ? parseLrc(x.syncedLyrics) : String(x.plainLyrics).split('\n').map(text => ({ time: null, text: withoutTranslation(text.replace(/\[[^\]]*\]/g, '')) }))),
     }));
-  if (sheets.some(s => s.synced && !s.broken)) sheets = sheets.filter(s => !s.broken);
-  return { sheets, failed };
+  // ศิลปินเขียนต่างกันจนเทียบไม่ได้ แต่เนื้อเหมือนชุดที่ศิลปินตรง คือเพลงเดียวกัน
+  const sure = sheets.filter(s => s.sure);
+  for (const s of sheets) if (!s.sure && sure.some(k => sameWords(k.lines, s.lines))) s.sure = true;
+  sheets.sort((a, b) => b.sure - a.sure || b.synced - a.synced || a.mismatch - b.mismatch);
+  if (sheets.some(s => s.sure && s.synced && !s.broken)) sheets = sheets.filter(s => !s.broken);
+  return { sheets: sheets.slice(0, 8), failed };
 }
 // บางชุดใส่คำแปลหรือคำอ่านมาด้วย เอาเฉพาะคำที่ร้องจริง
 const SCRIPTS = { th: /\p{Script=Thai}/u, ko: /\p{Script=Hangul}/u, ja: /[\p{Script=Hiragana}\p{Script=Katakana}]/u, zh: /\p{Script=Han}/u, en: /\p{Script=Latin}/u };
@@ -270,38 +257,47 @@ function parseLrc(lrc) {
 app.get('/api/lyrics', async (req, res) => {
   const { id, title, author, q } = req.query;
   const seconds = Number(req.query.seconds) || 0;
-  const sheets = await findSheets(title, author, seconds, q);
+  const sheets = await findSheets(title, author, seconds, q), sure = sheets.filter(s => s.sure);
   const again = lookingStill(sheetKey(title, author, seconds, q));       // ค้นไม่สำเร็จ กำลังจะค้นใหม่
   const reply = r => { r.pending = r.pending || again; noteLyrics(id, title, r); res.json(r); };
-  let synced = sheets.filter(s => s.synced);
   const caps = VALID_ID.test(id) && !KARAOKE_CLIP.test(title) ? captionsFor(id, songLanguage(sheets, title)) : { done: true, tracks: [] };
+  // ศิลปินไม่ตรง ใช้ได้ต่อเมื่อข้อความตรงกับซับของคลิป (เช่นคลิปร้องใหม่ที่ไม่บอกเจ้าของเดิม)
+  const proven = !sure.length && sheets.length && caps.tracks.length ? syncToText(caps, sheets) : null;
+  const usable = proven ? sheets.filter(s => s.trackName === proven.trackName && s.artistName === proven.artistName) : sure;
+  const synced = usable.filter(s => s.synced);
   // ไม่มีในคลังเนื้อเพลง หรือที่มีอยู่เสีย แต่เจ้าของคลิปใส่ซับไว้: ใช้ซับเป็นเนื้อร้อง
   const own = !q && (!synced.length || synced[0].broken) && caps.done && captionSheet(caps, title);
   if (own && synced.length) return reply({ ...own, found: true, aligned: 'captions', pending: false });
+  const j = VALID_ID.test(id) ? aiJob(id) : null;
   if (!synced.length) {
-    const placed = sheets.length && caps.tracks.length ? syncToText(caps, sheets) : null;   // มีเนื้อร้องแต่ไม่มีเวลา ใช้เวลาจากซับ
+    const placed = proven || (usable.length && caps.tracks.length ? syncToText(caps, usable) : null);   // มีเนื้อร้องแต่ไม่มีเวลา ใช้เวลาจากซับ
     if (placed) return reply({ ...placed, synced: true, found: true, mismatch: false, pending: false });
     if (own) return reply({ ...own, found: true, aligned: 'captions', pending: false });
-    return reply({ ...(sheets[0] || { lines: [] }), found: sheets.length > 0, pending: !caps.done });
+    if (!usable.length) return reply({ lines: [], found: false, other: sheets.length > 0, pending: !caps.done });
+    // ไม่มีเวลาจากที่ไหนเลย: กะเวลาให้เนื้อเลื่อนเอง แล้วปรับอีกครั้งเมื่อรู้ว่าช่วงไหนมีคนร้อง
+    const lines = roughTimes(usable[0].lines, seconds, j && j.complete ? j.env : null);
+    return reply({ ...usable[0], lines: lines || [], rough: !!lines, found: true, mismatch: false, pending: !caps.done || voicePending(id) });
   }
   const byText = caps.tracks.length ? syncToText(caps, synced) : null;
-  const j = VALID_ID.test(id) ? aiJob(id) : null;
   const pending = !caps.done || voicePending(id);
   // มีซับ: ใช้เวลาจากซับ แล้วให้เสียงร้องช่วยปรับละเอียด ถ้าเสียงบอกต่างจากซับมากแปลว่าเสียงเดาผิด
   const byVoice = j && syncToVoice(j, byText ? [byText] : synced, q);
   const fixed = byVoice && (!byText || byVoice.shifts.every(x => Math.abs(x) <= 1)) ? { ...(byText || synced[byVoice.index]), lines: byVoice.lines, aligned: 'voice' } : byText;
   if (fixed) return reply({ ...fixed, found: true, mismatch: false, pending });
-  reply({ ...sheets[0], found: true, pending });
+  reply({ ...synced[0], found: true, pending });
 });
 let lyricsNote = '';
 function noteLyrics(id, title, r) {
-  const how = !r.found ? 'ไม่พบ' : !r.synced ? 'ไม่ขึ้น ไม่มีเวลากำกับ' : r.mismatch ? 'ไม่ขึ้น ความยาวไม่ตรงคลิป' : `ขึ้นแล้ว เวลาจาก${r.aligned === 'voice' ? 'เสียงร้อง' : r.aligned ? 'ซับ' : 'คลังเนื้อเพลง'}`;
+  const how = !r.found ? (r.other ? 'ไม่ขึ้น ชื่อเพลงตรงแต่ศิลปินไม่ตรง' : 'ไม่พบ') : r.rough ? 'ขึ้นแล้ว เลื่อนเอง ไม่มีเวลากำกับ' : !r.synced ? 'ไม่ขึ้น ไม่มีเวลากำกับ' : r.mismatch ? 'ไม่ขึ้น ความยาวไม่ตรงคลิป' : `ขึ้นแล้ว เวลาจาก${r.aligned === 'voice' ? 'เสียงร้อง' : r.aligned ? 'ซับ' : 'คลังเนื้อเพลง'}`;
   const note = `${title} [${id}] | ${how}${r.found ? ` | ${r.trackName} - ${r.artistName}` : ''}${r.pending ? ' | กำลังหาต่อ' : ''}`;
   if (note !== lyricsNote) log('เนื้อเพลง', lyricsNote = note);
+  if (state.current && state.current.videoId === id && state.lyricsRough !== !!r.rough) { state.lyricsRough = !!r.rough; broadcast(); }
 }
 
 // ---------- ซับ (CC) ของคลิป: ใช้บอกเวลาคำร้อง และใช้เป็นเนื้อร้องเมื่อคลังเนื้อเพลงไม่มีเพลงนี้ ----------
 function songLanguage(sheets, title) {
+  // ชุดที่ศิลปินไม่ตรงอาจเป็นเพลงคนละภาษา ถ้าชื่อคลิปบอกภาษาได้ให้ดูจากชื่อคลิป
+  if (sheets.length && !sheets[0].sure && !['', 'en'].includes(scriptOf(String(title || '')))) sheets = [];
   const lines = sheets.length ? sheets[0].lines.map(l => l.text).filter(Boolean) : [String(title || '')];
   const n = {};
   for (const l of lines) { const k = scriptOf(l); if (k && k !== 'en') n[k] = (n[k] || 0) + 1; }
@@ -359,11 +355,12 @@ async function fetchCaptions(id, lang, c) {
   if (failed) throw failed;
 }
 function syncToText(caps, synced) {
-  if (!caps.sync || caps.sync.sheets !== synced[0]) {
+  caps.sync = caps.sync || new WeakMap();                     // จอหลักถามซ้ำเป็นระยะ เทียบชุดเดิมครั้งเดียวพอ
+  if (!caps.sync.has(synced[0])) {
     const r = syncToCaptions(synced.map(s => s.lines), caps.tracks);
-    caps.sync = { sheets: synced[0], result: r && { ...synced[r.index], lines: r.lines, aligned: 'captions' } };
+    caps.sync.set(synced[0], r && { ...synced[r.index], lines: r.lines, aligned: 'captions' });
   }
-  return caps.sync.result;
+  return caps.sync.get(synced[0]);
 }
 function captionSheet(caps, title) {
   if (!caps.own || songLanguage([], title) === 'en') return null;    // ชื่อคลิปเป็นอังกฤษบอกไม่ได้ว่าซับเป็นคำร้องหรือคำแปล
@@ -616,11 +613,16 @@ const state = {
   // vocalCut ตัดเสียงนักร้อง, lyricsOn แสดงคำร้อง
   // musicLevel: % ความดังดนตรีตอนตัดเสียงร้อง (0-400) ตัดเสียงกลางแล้วเพลงมักเบาลงมาก จึงเร่งได้ถึง 4 เท่า
   sideOpen: true,     // แถบ QR/คิวทางขวาของจอใหญ่ (false = ยุบไว้ เพลงเต็มจอ)
+  // lyricsAuto: ปิดคำร้องไว้เองเพราะคลิปมีเนื้ออยู่แล้ว, lyricsRough: เนื้อเพลงนี้เลื่อนเองแบบกะเวลา
   // lyricsOffset: วินาที (+ = คำร้องมาช้าลง), lyricsQuery: ค้นเนื้อร้องเอง
   history: [],
 };
 // ตั้งใหม่ทุกครั้งที่ขึ้นเพลง ใครกดผิดจะได้ไม่ค้างไปเพลงของคนอื่น
-function songDefaults() { return { vocalCut: false, musicLevel: 100, lyricsOn: true, lyricsOffset: 0, lyricsQuery: null }; }
+// คลิปเนื้อเพลงหรือคาราโอเกะมีเนื้อบนภาพอยู่แล้ว เริ่มแบบปิดคำร้องของแอปไว้ เปิดเองได้ที่สวิตช์
+function songDefaults(song) {
+  const own = !!song && hasLyrics(song.title);
+  return { vocalCut: false, musicLevel: 100, lyricsOn: !own, lyricsAuto: own, lyricsRough: false, lyricsOffset: 0, lyricsQuery: null };
+}
 
 // ---------- จำคิวไว้ในเครื่อง ปิดแอปหรือแอปล่มแล้วเปิดใหม่ร้องต่อได้ ----------
 const PARTY = path.join(CACHE_DIR, 'party.json');
@@ -639,7 +641,7 @@ function restoreParty() {
   const list = l => Array.isArray(l) ? l.filter(song) : [];
   for (const k of Object.keys(state)) if (typeof old[k] === typeof state[k] && !['queue', 'history', 'current'].includes(k)) state[k] = old[k];
   Object.assign(state, { queue: list(old.queue), history: list(old.history), current: song(old.current) ? old.current : null });
-  if (!state.current) { Object.assign(state, songDefaults()); state.current = state.queue.shift() || null; state.playing = !!state.current; }
+  if (!state.current) { state.current = state.queue.shift() || null; Object.assign(state, songDefaults(state.current)); state.playing = !!state.current; }
   if (state.current) log('คิว', `เอาคิวจากรอบก่อนกลับมา: ${state.current.title} และอีก ${state.queue.length} เพลง`);
 }
 function publicState() { return { ...state, history: state.history.slice(0, 15) }; }
@@ -667,7 +669,7 @@ function playNextFromQueue(why) {
   state.history.length = Math.min(state.history.length, 15);
   state.current = state.queue.shift() || null;
   state.playing = !!state.current;
-  Object.assign(state, songDefaults());
+  Object.assign(state, songDefaults(state.current));
   broadcast();
   if (state.current) {
     log('ขึ้นเพลง', `${label(state.current)} | ${state.current.seconds} วิ | เหลือในคิว ${state.queue.length}`);
@@ -736,14 +738,17 @@ function onSocket(socket, guest) {
   const perSong = (ev, key, what) => on(ev, x => {
     const c = state.current, o = x && typeof x === 'object' ? x : { on: x, id: c && c.id };
     if (!c || o.id !== c.id) return;
-    state[key] = !!o.on; did(`${what} ${o.on ? 'เปิด' : 'ปิด'}`, label(c)); broadcast();
+    state[key] = !!o.on; if (key === 'lyricsOn') state.lyricsAuto = false;
+    did(`${what} ${o.on ? 'เปิด' : 'ปิด'}`, label(c)); broadcast();
   });
   perSong('vocalCut', 'vocalCut', 'ตัดเสียงนักร้อง');
   perSong('lyricsOn', 'lyricsOn', 'แสดงคำร้อง');
   on('musicLevel', step => { if (!state.current) return; state.musicLevel = Math.max(0, Math.min(400, state.musicLevel + (Number(step) || 0))); did('เสียงดนตรี', state.musicLevel + '%'); broadcast(); });
   on('sideOpen', on => { state.sideOpen = !!on; did('แถบคิว', on ? 'เปิด' : 'ยุบ'); broadcast(); });
-  on('lyricsOffset', d => { state.lyricsOffset = Math.round((state.lyricsOffset + (Number(d) || 0)) * 10) / 10; did('จังหวะคำร้อง', state.lyricsOffset); broadcast(); });
-  on('lyricsQuery', q => { state.lyricsQuery = clampStr(q, 120) || null; did('ค้นคำร้องเอง', state.lyricsQuery || ''); broadcast(); });
+  // เนื้อที่เลื่อนเองคลาดได้หลายวินาที กดครั้งหนึ่งจึงเลื่อน 4 วิ (ราวหนึ่งบรรทัด) แทน 0.5 วิ
+  on('lyricsOffset', d => { state.lyricsOffset = Math.round((state.lyricsOffset + (Number(d) || 0) * (state.lyricsRough ? 8 : 1)) * 10) / 10; did('จังหวะคำร้อง', state.lyricsOffset); broadcast(); });
+  on('lyricsQuery', q => { state.lyricsQuery = clampStr(q, 120) || null; if (state.lyricsQuery) Object.assign(state, { lyricsOn: true, lyricsAuto: false });
+    did('ค้นคำร้องเอง', state.lyricsQuery || ''); broadcast(); });
   on('clearQueue', () => { did('ล้างคิว', `${state.queue.length} เพลง`); state.queue = []; broadcast(); });
   on('cheer', ({ emoji, from } = {}) => {
     const ok = ['🎉', '👏', '❤️', '🔥', '🥳', '🎆', '😂', '🍻', '😍', '💯'];

@@ -247,9 +247,9 @@ button:active:not(:disabled) { opacity: .6; }
 
     <h2>คำร้อง</h2>
     <div class="list">
-      <div class="cell"><div>แสดงคำร้องบนจอ<small>ปิดแล้วมีผลเฉพาะเพลงนี้</small></div><button class="tg" id="tLyrics" role="switch" aria-label="แสดงคำร้องบนจอ"></button></div>
-      <div class="cell"><div>จังหวะคำร้อง<small>− เร็วขึ้น, + ช้าลง</small></div>
-        <div class="step"><button data-off="-0.5" aria-label="คำร้องเร็วขึ้นครึ่งวินาที"><svg class="i"><use href="#minus"/></svg></button><b id="offV"></b><button data-off="0.5" aria-label="คำร้องช้าลงครึ่งวินาที"><svg class="i"><use href="#plus"/></svg></button></div></div>
+      <div class="cell"><div>แสดงคำร้องบนจอ<small id="lyHint"></small></div><button class="tg" id="tLyrics" role="switch" aria-label="แสดงคำร้องบนจอ"></button></div>
+      <div class="cell"><div>จังหวะคำร้อง<small id="offHint"></small></div>
+        <div class="step"><button data-off="-0.5" aria-label="คำร้องเร็วขึ้น"><svg class="i"><use href="#minus"/></svg></button><b id="offV"></b><button data-off="0.5" aria-label="คำร้องช้าลง"><svg class="i"><use href="#plus"/></svg></button></div></div>
       <form class="cell" id="lyForm"><input type="text" id="lyQ" placeholder="คำร้องผิดเพลง? พิมพ์ชื่อเพลงเพื่อค้นใหม่" aria-label="ค้นหาคำร้องเอง" enterkeyhint="search"><button class="round" aria-label="ค้นหาคำร้อง"><svg class="i"><use href="#search"/></svg></button></form>
     </div>
 
