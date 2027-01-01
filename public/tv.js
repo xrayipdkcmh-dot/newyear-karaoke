@@ -576,7 +576,7 @@ function countdownText() {
   const pad = x => String(x).padStart(2, '0');
   return `อีก ${d ? d + ' วัน ' : ''}${pad(h)}:${pad(m)}:${pad(s)} จะถึงปีใหม่`;
 }
-let celebrated = false;
+let celebrated = nyTarget().now;   // ฉลองตอนข้ามปีเท่านั้น เปิดแอปวันที่ 1 ม.ค. ไม่ต้องฉลองซ้ำทุกครั้ง
 setInterval(() => {
   if (themeId !== 'newyear') return;
   showTitle();
